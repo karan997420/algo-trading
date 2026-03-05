@@ -1,0 +1,163 @@
+{
+  "name": "01_Data_Collection_Test_Array_FIXED",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Define test tickers for different asset classes\nconst tickers = [\n  'AAPL',      // US Stock\n  'MSFT',      // US Stock\n  'SPY',       // S&P 500 ETF\n  'GLD',       // Gold ETF\n  'CL=F',      // Crude Oil Futures\n  'EURUSD=X'   // Euro/USD Forex\n];\n\n// Return as separate items (one per ticker)\nreturn tickers.map(ticker => ({\n  json: { ticker }\n}));"
+      },
+      "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+      "name": "Create Ticker Array",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://query1.finance.yahoo.com/v8/finance/chart/{{ $json.ticker }}?period1={{ Math.floor(Date.now()/1000 - 60*24*60*60) }}&period2={{ Math.floor(Date.now()/1000) }}&interval=1d",
+        "options": {
+          "headers": {
+            "entries": [
+              {
+                "name": "User-Agent",
+                "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+              },
+              {
+                "name": "Accept",
+                "value": "application/json"
+              },
+              {
+                "name": "Accept-Language",
+                "value": "en-US,en;q=0.9"
+              }
+            ]
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "c3d4e5f6-a7b8-9012-cdef-123456789012",
+      "name": "Fetch Yahoo Finance Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get all input items to access both the HTTP response and original ticker\nconst items = $input.all();\nconst results = [];\n\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  \n  // Get ticker from the item - try multiple sources\n  let ticker = item.json.ticker || \n               item.json.symbol || \n               (item.json.chart && item.json.chart.result && item.json.chart.result[0] && item.json.chart.result[0].meta.symbol) ||\n               'UNKNOWN';\n  \n  // Check if HTTP request failed\n  if (item.json.error || !item.json.chart) {\n    results.push({\n      json: {\n        ticker,\n        error: true,\n        message: item.json.error ? 'HTTP request failed' : 'No chart data in response',\n        details: item.json.error || 'Yahoo Finance did not return data',\n        raw_response: item.json\n      }\n    });\n    continue;\n  }\n\n  const response = item.json;\n\n  // Error handling for Yahoo Finance response\n  if (!response.chart || !response.chart.result || response.chart.result.length === 0) {\n    results.push({\n      json: {\n        ticker,\n        error: true,\n        message: 'No data returned from Yahoo Finance',\n        hint: 'Ticker may be invalid or Yahoo is blocking the request'\n      }\n    });\n    continue;\n  }\n\n  const result = response.chart.result[0];\n  const meta = result.meta;\n  ticker = meta.symbol; // Get the canonical ticker from Yahoo\n  const timestamps = result.timestamp;\n  const quotes = result.indicators.quote[0];\n\n  // Build OHLCV array\n  const bars = timestamps.map((t, idx) => ({\n    timestamp: new Date(t * 1000).toISOString().split('T')[0],\n    open: quotes.open[idx],\n    high: quotes.high[idx],\n    low: quotes.low[idx],\n    close: quotes.close[idx],\n    volume: quotes.volume[idx]\n  })).filter(bar => bar.close !== null); // Remove null values\n\n  if (bars.length === 0) {\n    results.push({\n      json: {\n        ticker,\n        error: true,\n        message: 'No valid price bars found'\n      }\n    });\n    continue;\n  }\n\n  // Extract closes and volumes for calculations\n  const closes = bars.map(b => b.close);\n  const volumes = bars.map(b => b.volume || 0); // Handle forex (no volume)\n  const highs = bars.map(b => b.high);\n  const lows = bars.map(b => b.low);\n\n  // ===== TECHNICAL INDICATOR FUNCTIONS =====\n\n  // Calculate EMA\n  function calculateEMA(prices, period) {\n    if (prices.length < period) return null;\n    const k = 2 / (period + 1);\n    let ema = prices[0];\n    for (let j = 1; j < prices.length; j++) {\n      ema = prices[j] * k + ema * (1 - k);\n    }\n    return ema;\n  }\n\n  // Calculate SMA\n  function calculateSMA(prices, period) {\n    if (prices.length < period) return null;\n    const slice = prices.slice(-period);\n    return slice.reduce((a, b) => a + b, 0) / period;\n  }\n\n  // Calculate RSI\n  function calculateRSI(prices, period = 14) {\n    if (prices.length < period + 1) return null;\n    let gains = 0, losses = 0;\n    for (let j = prices.length - period; j < prices.length; j++) {\n      const change = prices[j] - prices[j - 1];\n      if (change > 0) gains += change;\n      else losses += Math.abs(change);\n    }\n    const avgGain = gains / period;\n    const avgLoss = losses / period;\n    if (avgLoss === 0) return 100;\n    const rs = avgGain / avgLoss;\n    return 100 - (100 / (1 + rs));\n  }\n\n  // Calculate MACD\n  function calculateMACD(prices) {\n    if (prices.length < 26) return null;\n    const ema12 = calculateEMA(prices.slice(-26), 12);\n    const ema26 = calculateEMA(prices.slice(-26), 26);\n    if (!ema12 || !ema26) return null;\n    const macdLine = ema12 - ema26;\n    return {\n      macd: macdLine,\n      signal: macdLine, // Simplified - full version would calculate signal line\n      histogram: macdLine\n    };\n  }\n\n  // Calculate Bollinger Bands\n  function calculateBollingerBands(prices, period = 20, stdDevMultiplier = 2) {\n    if (prices.length < period) return null;\n    const sma = calculateSMA(prices, period);\n    if (!sma) return null;\n    \n    const slice = prices.slice(-period);\n    const variance = slice.reduce((sum, price) => sum + Math.pow(price - sma, 2), 0) / period;\n    const stdDev = Math.sqrt(variance);\n    \n    return {\n      upper: sma + (stdDevMultiplier * stdDev),\n      middle: sma,\n      lower: sma - (stdDevMultiplier * stdDev),\n      stdDev\n    };\n  }\n\n  // Calculate ATR (Average True Range)\n  function calculateATR(highs, lows, closes, period = 14) {\n    if (highs.length < period + 1) return null;\n    \n    const trueRanges = [];\n    for (let j = 1; j < highs.length; j++) {\n      const tr = Math.max(\n        highs[j] - lows[j],\n        Math.abs(highs[j] - closes[j - 1]),\n        Math.abs(lows[j] - closes[j - 1])\n      );\n      trueRanges.push(tr);\n    }\n    \n    return calculateSMA(trueRanges, period);\n  }\n\n  // ===== CALCULATE ALL INDICATORS =====\n\n  const currentPrice = closes[closes.length - 1];\n  const ema20 = closes.length >= 20 ? calculateEMA(closes.slice(-20), 20) : null;\n  const ema50 = closes.length >= 50 ? calculateEMA(closes.slice(-50), 50) : null;\n  const ema200 = closes.length >= 200 ? calculateEMA(closes.slice(-200), 200) : null;\n  const rsi = calculateRSI(closes, 14);\n  const macd = calculateMACD(closes);\n  const bb = calculateBollingerBands(closes, 20, 2);\n  const atr = calculateATR(highs, lows, closes, 14);\n  const sma20 = closes.length >= 20 ? calculateSMA(closes, 20) : null;\n  const avgVolume = volumes.length >= 20 ? volumes.slice(-20).reduce((a,b) => a+b, 0) / 20 : 0;\n  const currentVolume = volumes[volumes.length - 1];\n\n  // ===== ANALYZE SIGNALS =====\n\n  // Trend analysis\n  const trendSignal = {\n    ema_trend: ema20 && ema50 ? (ema20 > ema50 ? 'bullish' : 'bearish') : 'neutral',\n    price_vs_ema200: ema200 ? (currentPrice > ema200 ? 'above' : 'below') : 'N/A',\n    strength: ema20 && ema50 ? ((ema20 / ema50 - 1) * 100).toFixed(2) + '%' : 'N/A'\n  };\n\n  // Momentum analysis\n  const momentumSignal = {\n    rsi_status: rsi ? (rsi < 30 ? 'oversold' : rsi > 70 ? 'overbought' : 'neutral') : 'N/A',\n    macd_signal: macd ? (macd.histogram > 0 ? 'bullish' : 'bearish') : 'N/A'\n  };\n\n  // Volatility analysis\n  const volatilitySignal = {\n    bb_position: bb ? (\n      currentPrice < bb.lower ? 'below_lower' :\n      currentPrice > bb.upper ? 'above_upper' : 'inside'\n    ) : 'N/A',\n    atr_percent: atr ? ((atr / currentPrice) * 100).toFixed(2) + '%' : 'N/A'\n  };\n\n  // Volume analysis\n  const volumeSignal = {\n    volume_ratio: avgVolume > 0 ? (currentVolume / avgVolume).toFixed(2) : 'N/A',\n    status: currentVolume > avgVolume * 1.5 ? 'high' : currentVolume < avgVolume * 0.5 ? 'low' : 'normal'\n  };\n\n  // Overall signal\n  let overallSignal = 'HOLD';\n  let signalStrength = 0;\n\n  if (ema20 && ema50 && rsi && macd) {\n    const bullishSignals = [\n      ema20 > ema50,\n      rsi < 50,\n      macd.histogram > 0,\n      currentVolume > avgVolume\n    ].filter(Boolean).length;\n    \n    const bearishSignals = [\n      ema20 < ema50,\n      rsi > 50,\n      macd.histogram < 0\n    ].filter(Boolean).length;\n    \n    signalStrength = bullishSignals - bearishSignals;\n    \n    if (signalStrength >= 2) overallSignal = 'BUY';\n    else if (signalStrength <= -2) overallSignal = 'SELL';\n  }\n\n  // Determine asset class\n  const assetClass = ticker.includes('=F') ? 'commodity' : \n                     ticker.includes('=X') ? 'forex' : \n                     ['SPY', 'QQQ', 'GLD', 'SLV', 'IWM'].includes(ticker) ? 'etf' : 'stock';\n\n  // ===== PUSH RESULT =====\n\n  results.push({\n    json: {\n      // Basic Info\n      ticker,\n      asset_class: assetClass,\n      data_points: bars.length,\n      \n      // Current Data\n      current_price: parseFloat(currentPrice.toFixed(2)),\n      current_volume: currentVolume > 0 ? Math.round(currentVolume) : 'N/A',\n      \n      // Technical Indicators\n      indicators: {\n        ema_20: ema20 ? parseFloat(ema20.toFixed(2)) : null,\n        ema_50: ema50 ? parseFloat(ema50.toFixed(2)) : null,\n        ema_200: ema200 ? parseFloat(ema200.toFixed(2)) : null,\n        rsi: rsi ? parseFloat(rsi.toFixed(2)) : null,\n        macd: macd ? parseFloat(macd.macd.toFixed(2)) : null,\n        bb_upper: bb ? parseFloat(bb.upper.toFixed(2)) : null,\n        bb_middle: bb ? parseFloat(bb.middle.toFixed(2)) : null,\n        bb_lower: bb ? parseFloat(bb.lower.toFixed(2)) : null,\n        atr: atr ? parseFloat(atr.toFixed(2)) : null,\n        avg_volume: avgVolume > 0 ? Math.round(avgVolume) : 'N/A'\n      },\n      \n      // Analysis\n      analysis: {\n        trend: trendSignal,\n        momentum: momentumSignal,\n        volatility: volatilitySignal,\n        volume: volumeSignal\n      },\n      \n      // Signal\n      signal: overallSignal,\n      signal_strength: signalStrength,\n      confidence: Math.abs(signalStrength) * 25, // 0-100 scale\n      \n      // Summary\n      summary: `${overallSignal} signal with ${Math.abs(signalStrength) * 25}% confidence. Trend: ${trendSignal.ema_trend}, RSI: ${rsi ? rsi.toFixed(0) : 'N/A'}, Volume: ${volumeSignal.status}`,\n      \n      // Success flag\n      success: true,\n      error: false\n    }\n  });\n}\n\nreturn results;"
+      },
+      "id": "d4e5f6a7-b8c9-0123-def0-123456789abc",
+      "name": "Parse & Calculate Indicators",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [840, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "success-condition",
+              "leftValue": "={{ $json.success }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e5f6a7b8-c9d0-1234-ef01-23456789abcd",
+      "name": "Filter Successful Only",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1040, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate all successful results\nconst items = $input.all();\n\nconst summary = {\n  total_analyzed: items.length,\n  signals: {\n    buy: items.filter(i => i.json.signal === 'BUY').length,\n    sell: items.filter(i => i.json.signal === 'SELL').length,\n    hold: items.filter(i => i.json.signal === 'HOLD').length\n  },\n  tickers_by_signal: {\n    buy: items.filter(i => i.json.signal === 'BUY').map(i => i.json.ticker),\n    sell: items.filter(i => i.json.signal === 'SELL').map(i => i.json.ticker),\n    hold: items.filter(i => i.json.signal === 'HOLD').map(i => i.json.ticker)\n  },\n  details: items.map(i => ({\n    ticker: i.json.ticker,\n    signal: i.json.signal,\n    price: i.json.current_price,\n    rsi: i.json.indicators.rsi,\n    trend: i.json.analysis.trend.ema_trend,\n    confidence: i.json.confidence + '%'\n  }))\n};\n\nreturn [{ json: summary }];"
+      },
+      "id": "f6a7b8c9-d0e1-2345-f012-3456789abcde",
+      "name": "Generate Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1240, 200]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Create Ticker Array",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticker Array": {
+      "main": [
+        [
+          {
+            "node": "Fetch Yahoo Finance Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Yahoo Finance Data": {
+      "main": [
+        [
+          {
+            "node": "Parse & Calculate Indicators",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Calculate Indicators": {
+      "main": [
+        [
+          {
+            "node": "Filter Successful Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Successful Only": {
+      "main": [
+        [
+          {
+            "node": "Generate Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "Polygon_API_Test",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "url": "https://api.polygon.io/v2/aggs/ticker/AAPL/range/1/day/2024-01-01/2024-01-05?apiKey=YOUR_API_KEY",
+        "options": {}
+      },
+      "id": "test-polygon",
+      "name": "Test Polygon API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 400]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{"node": "Test Polygon API", "type": "main", "index": 0}]]
+    }
+  }
+}

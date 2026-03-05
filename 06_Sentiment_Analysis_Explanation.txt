@@ -1,0 +1,214 @@
+# WF6 Sentiment Analysis — Complete Reference Guide
+
+## What This Workflow Does
+
+WF6 runs after WF5 has generated today's trading signals. WF5 identifies stocks with strong technical setups and scores them — but it knows nothing about what's happening in the news, what analysts think, or whether insiders are buying or selling. WF6 fills that gap.
+
+For every signal WF5 generated today, WF6 pulls 4 data sources from Finnhub (news, analyst consensus, insider transactions, price targets), scores them, and writes a sentiment layer back onto the same row. The result is a signal that has both a technical verdict and a sentiment verdict — you can then filter, prioritise, or skip signals based on whether both sides agree.
+
+WF6 does not override WF5's decision. It adds context. A LOW confidence sentiment score does not mean "don't trade" — it means "this trade is technically driven, sentiment is neutral or unclear."
+
+---
+
+## The Two Tables It Writes To
+
+### Table 1: `at_final_signals` (updates existing WF5 rows)
+### Table 2: `at_sentiment_snapshots` (inserts a new row per ticker per day)
+
+---
+
+## `at_final_signals` — Column by Column
+
+---
+
+### `sentiment_score` (0–100)
+The single headline number summarising all sentiment data combined.
+
+| Range | Meaning |
+|-------|---------|
+| 0–35 | Strongly negative sentiment — bad news, analyst downgrades, insider selling all pointing down |
+| 36–48 | Mildly negative — more negative signals than positive |
+| 49–51 | Neutral — no clear directional signal from sentiment data |
+| 52–64 | Mildly positive — more positive signals than negative |
+| 65–100 | Strongly positive — news, analysts, and/or price targets all pointing up |
+
+**In practice**, most scores will cluster between 42–62. A score of 70+ is genuinely notable. A score of 30 or below is a serious red flag.
+
+A score of exactly **50** almost always means Finnhub returned no usable data for that ticker — no news, no analyst coverage, no price target. The score defaulted to neutral. Check `news_count` and `analyst_score` to confirm.
+
+---
+
+### `news_score` (0–100)
+Sentiment derived from news articles in the last 7 days only.
+
+Same 0–100 scale as above. This component is event-pattern aware — it looks for phrases like "beats earnings estimates" or "cuts guidance" rather than just counting positive/negative words.
+
+**Volume matters here.** A score of 65 from 12 articles carries more conviction than a score of 65 from 2 articles. Always read `news_score` alongside `news_count`.
+
+A score of **50** with `news_count = 0` means no articles were found. A score of **50** with `news_count > 0` means articles were found but they were genuinely neutral in tone.
+
+---
+
+### `news_count` (integer)
+Number of news articles found for this ticker in the last 7 days that passed the look-ahead filter.
+
+| Value | Interpretation |
+|-------|---------------|
+| 0 | No coverage — obscure ticker, non-US stock, or quiet week |
+| 1–3 | Minimal coverage — low conviction, score dampened toward neutral |
+| 4–7 | Moderate coverage — normal for most S&P stocks |
+| 8–15 | High coverage — real narrative forming, score amplified |
+| 15+ | Very high — major event (earnings, M&A, investigation) |
+
+Use this to sanity-check `news_score`. High score + low count = weak signal. High score + high count = strong signal.
+
+---
+
+### `analyst_score` (0–100)
+Sentiment derived from analyst consensus ratings (buy/hold/sell counts) over the last 30 days.
+
+| Range | Meaning |
+|-------|---------|
+| 0–35 | Consensus bearish — mostly sell/underperform ratings |
+| 36–48 | Mildly bearish tilt — more holds and sells than buys |
+| 49–55 | Neutral — majority hold ratings, typical for most stocks |
+| 56–70 | Mildly bullish — more buys than holds |
+| 71–100 | Strongly bullish — predominantly buy/strong buy ratings |
+
+**Important context:** Most stocks have majority "Hold" ratings. A score of 55–60 is actually a positive signal in analyst terms. Don't expect 80s here — that's rare and genuinely exceptional.
+
+A score of exactly **50** means Finnhub returned no analyst data for this ticker (common for small caps and non-US stocks).
+
+---
+
+### `social_score` (0–100)
+Always **50** currently. This is a placeholder for a future social media / Reddit sentiment component that hasn't been built yet. Ignore this column for now.
+
+---
+
+### `sentiment_agrees` (boolean: true/false)
+Whether the sentiment score directionally supports the signal from WF5.
+
+- For a **BUY** signal: `true` if `sentiment_score >= 52`
+- For a **SHORT** signal: `true` if `sentiment_score <= 48`
+
+**How to read it:**
+- `true` — sentiment and technicals are aligned. Higher conviction trade.
+- `false` — sentiment is neutral or contradicts the technical signal. The trade may still be valid (it's technically driven) but you have less confirmation.
+
+This is the most important boolean in the whole table for quick filtering. If you want to see only your highest-conviction signals: `WHERE sentiment_agrees = true AND confidence_tier IN ('HIGH', 'MEDIUM')`.
+
+---
+
+### `confidence_score` (0–100)
+A blended score combining WF5's technical score (70% weight) with sentiment score (30% weight).
+
+This is the number to use when **ranking signals against each other**.
+
+| Range | Meaning |
+|-------|---------|
+| 0–50 | Low conviction — weak technicals and/or weak sentiment |
+| 51–64 | Below average — technically marginal or sentiment contradicts |
+| 65–74 | Decent — good technical setup, sentiment neutral or supportive |
+| 75–84 | Strong — solid technicals with sentiment confirmation |
+| 85–100 | Very strong — excellent technical setup AND sentiment aligned |
+
+Because technicals dominate at 70%, a great technical score (say 85) will produce a decent confidence score (around 73) even with neutral sentiment (50). Sentiment adds the final layer that pushes it toward HIGH tier.
+
+---
+
+### `confidence_tier` (stored in `metadata` JSONB as `confidence_tier`)
+A simplified three-level label derived from `confidence_score` and `sentiment_agrees`.
+
+| Tier | Requirements | What It Means |
+|------|-------------|---------------|
+| HIGH | score ≥ 75 AND agrees AND news_count ≥ 2 | Best signals — technical + sentiment + news coverage all aligned |
+| MEDIUM | score ≥ 65 AND agrees, OR score ≥ 72 alone | Good signals — strong technically, sentiment supportive or solid score without full alignment |
+| LOW | Everything else | Technically valid but limited sentiment confirmation |
+
+LOW does not mean bad trade. It means "trade on technicals alone, sentiment is not adding conviction."
+
+---
+
+### `headline_sample` (text)
+The single most opinionated news headline found for this ticker — the article with the highest absolute sentiment score (most positive or most negative). Stored as a quick human-readable snapshot of what the news narrative looks like without having to open `sentiment_sources`.
+
+If null, no news was found.
+
+---
+
+### `trade_reason` (text)
+A plain-English one-paragraph summary automatically generated from all the scoring components. Reads like: *"BUY signal on AAPL based on momentum breakout. Sentiment confirms bullish setup (score: 64/100). 8 recent articles lean positive. Analyst consensus bullish (improving trend, 28 analysts). Analyst targets 18% above price."*
+
+Use this as a quick briefing before reviewing a signal. It surfaces the key facts without you having to query multiple columns.
+
+---
+
+### `risks` (text array)
+List of specific red flags detected that contradict or complicate the signal. Each entry is a plain-English statement. Examples:
+
+- `"Overbought RSI (78.3) - possible short-term pullback"`
+- `"Heavy insider net selling detected"`
+- `"Price above analyst targets (ratio: 0.92) - limited upside"`
+- `"Analyst consensus trending negative month-over-month"`
+- `"News/analyst sentiment divergence - conflicting signals"`
+
+An empty array `[]` means no risk flags were triggered — that's a good sign. Multiple flags don't necessarily kill a trade but they deserve attention before entry.
+
+---
+
+### `catalysts` (text array)
+List of specific positive factors that support the signal. Examples:
+
+- `"Analyst consensus trending positive month-over-month"`
+- `"Analyst price targets 22% above current price ($187.50)"`
+- `"High news volume (14 articles) - elevated market attention"`
+- `"Significant insider net buying - management confidence"`
+- `"High volume conviction (2.3x average)"`
+
+An empty array `[]` means no catalyst flags triggered — sentiment is neutral, not negative.
+
+---
+
+### `sentiment_sources` (JSONB)
+The full evidence trail — everything WF6 found and used to compute the scores. Contains:
+
+- `news` — top 5 articles with title, URL, source, sentiment score, published date
+- `analysts` — up to 3 monthly consensus snapshots with buy/hold/sell counts
+- `insiders` — up to 5 insider transactions with name, shares, buy/sell, date
+- `price_target` — mean/high/low/median analyst targets and the ratio vs current price
+- `_meta` — version, data source, counts, analyst trend, volume amplifier used, status
+
+**Status field inside `_meta`:**
+- `complete` — at least one of news, analyst, or price target data was found
+- `partial` — all three returned empty (no data at all for this ticker)
+
+---
+
+### `sentiment_last_updated` (timestamp)
+When WF6 last wrote to this row. Useful for knowing whether data is fresh if you run WF6 multiple times or re-run after a failure.
+
+---
+
+### `sentiment_version` (text)
+Currently `"v4.0"`. Tracks which version of the scoring engine produced the data. When you upgrade the scoring logic in future, this lets you filter and compare old vs new scores, or re-run only rows scored by older versions.
+
+---
+
+## `at_sentiment_snapshots` — The Drift Table
+
+This table stores one row per ticker per day. Right now it just accumulates data. In 2–3 weeks it will enable drift detection — comparing today's scores against last week's to detect improving or deteriorating sentiment trends.
+
+| Column | What It Stores |
+|--------|---------------|
+| `ticker` | Stock symbol |
+| `snapshot_date` | Date of this snapshot (one per day max due to UNIQUE constraint) |
+| `sentiment_score` | Today's composite sentiment score |
+| `news_score` | Today's news component score |
+| `analyst_score` | Today's analyst component score |
+| `confidence_score` | Today's blended confidence score |
+| `news_count` | Number of articles found today |
+| `analyst_trend` | `improving` / `stable` / `deteriorating` |
+| `confidence_tier` | HIGH / MEDIUM / LOW |
+
+Once you have 10+ trading days of data, you'll be able to query things like: *"Which tickers have had improving sentiment_score for 3+ consecutive days?"* — that's a genuine momentum confirmation signal.

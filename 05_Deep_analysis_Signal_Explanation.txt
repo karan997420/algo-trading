@@ -1,0 +1,415 @@
+# Workflow 5 — Deep Analysis Engine
+## Complete Technical Documentation
+**System Type:** Momentum Continuation | **Version:** 2.2 | **Status:** Production
+
+---
+
+## What Is This Workflow?
+
+This workflow is the final technical screening step in a 7-stage automated trading pipeline. Every trading day it takes hundreds of stock candidates, runs deep analysis on each one, and produces a short list of high-conviction trade opportunities.
+
+The output is designed for a **non-technical end user**. They receive a plain English instruction like:
+
+> *"BUY KEYS at $245.00. If the trade goes wrong, exit at $226.07 (max loss: 7.7%). Target 1: $279.08 | Target 2: $298.01. Conviction: High. Hold for 20–60 days. ⚠️ Risk no more than 1–2% of your total portfolio on this trade."*
+
+The user does not need to understand any of the underlying mathematics.
+
+---
+
+## Where Does This Fit in the Pipeline?
+
+| Stage | Workflow | What It Does |
+|-------|----------|--------------|
+| WF1–3 | Universe Building | Builds the list of all tradeable tickers with metadata |
+| WF4 | Technical Screener | Scans ~2,600 tickers, outputs ~300–550 candidates with a technical score |
+| **WF5** | **Deep Analysis Engine** | **THIS WORKFLOW. Takes WF4 candidates, runs deep analysis, outputs 25–50 final signals** |
+| WF6 | Sentiment Analysis | Runs news/social sentiment on WF5 signals only |
+| WF7 | Dashboard | Combines WF5 technical + WF6 sentiment for the end user |
+
+---
+
+## What Kind of Trades Does It Find?
+
+This system is built exclusively for **Momentum Continuation** trading. It looks for stocks already moving strongly in one direction and bets they will continue in that direction for the next 20–60 days.
+
+It does **NOT** look for:
+- **Mean Reversion** — buying oversold stocks expecting a bounce. That is a 2–5 day strategy, incompatible with 20–60 day holds.
+- **Breakout Trading** — entering at the exact moment a stock breaks a level. Too timing-sensitive for automation.
+- **Day Trading** — completely incompatible with this timeframe.
+
+**BUY signal** — buy the stock expecting price to rise over 20–60 days. Generated when trend is up, EMA stack is bullish, OBV confirms accumulation, ADX confirms trend strength.
+
+**SELL SHORT signal** — borrow and sell the stock expecting price to fall over 20–60 days. Generated when trend is down, EMA stack is bearish, OBV confirms distribution, ADX confirms downtrend.
+
+---
+
+## How the Workflow Runs (Node by Node)
+
+**Node 1 — Manual Trigger**
+Starts the workflow. Can be replaced with a scheduled trigger to run automatically each morning before market open.
+
+**Node 2 — Fetch Scan Candidates (PostgreSQL)**
+Reads today's candidates from the `at_scan_candidates` table. Selects ticker, signal type, setup, technical score (aliased as `total` in the query), trend score, momentum score, current price, RSI, MACD, and sector. Filters to today's date and BUY/SHORT signals only. Orders by technical score descending so strongest signals process first.
+
+> **Important:** The database stores the score as `technical_score` but the query aliases it to `total`. WF5 reads it as `total` and renames it back to `technical_score` internally. This is a known quirk documented in the code.
+
+**Node 3 — Loop Over Items (Split in Batches)**
+Splits all candidates into batches of 100. Prevents hundreds of simultaneous API calls which would cause Yahoo Finance to block requests. After each batch is written to the database, the workflow waits 1 second before processing the next batch.
+
+**Node 4 — Deep Analysis Engine (Core Logic)**
+The heart of the workflow. For each candidate it fetches 90 days of price and volume data, calculates 7 technical indicators, calculates trade levels, scores signal quality, applies filters, generates the plain English summary, and applies sector caps. Explained in full detail in the sections below.
+
+**Node 5 — Write to Final Signals (PostgreSQL)**
+Writes every passing signal to `at_final_signals`. Uses UPSERT — if the same ticker is processed twice on the same day it updates the existing record rather than creating a duplicate.
+
+**Node 6 — Generate Summary**
+Prints a console log showing total signals written, BUY vs SHORT split, and the top 5 scoring signals in each direction. Used for monitoring.
+
+---
+
+## Technical Indicators (What They Are and Why They Matter)
+
+All indicators are calculated from raw OHLCV data (Open, High, Low, Close, Volume) fetched from Yahoo Finance. WF5 fetches 90 days of daily bars. Minimum 60 bars required — tickers with fewer are skipped.
+
+---
+
+### ATR — Average True Range
+
+**What it measures:** How much a stock's price typically moves in a single day, in dollars.
+
+**Why it matters:** Used to set stop-loss distances. A stock moving $5/day needs a wider stop than one moving $0.50/day. Using ATR makes stops proportional to each stock's actual volatility rather than applying a fixed dollar amount to every stock.
+
+**How calculated:** True Range = max(High−Low, |High−PrevClose|, |Low−PrevClose|). ATR = Wilder's smoothed average of True Range over 14 days.
+
+**Wilder's Smoothing:** A specific method invented by J. Welles Wilder. Formula: `ATR = (PrevATR × 13 + TodayTR) / 14`. Seeds with a simple 14-day average first. More stable than a regular moving average and the correct method for all Wilder indicators.
+
+**Stored in:** `atr` (dollar value), `atr_pct` (as % of current price)
+
+---
+
+### Bollinger Bands
+
+**What it measures:** A volatility envelope around price — shows whether a stock is quiet (narrow bands) or explosive (wide bands).
+
+**Why it matters:** A narrow Bollinger Band (called a squeeze) means the stock has been coiling quietly and may be about to make a large move. This is a bullish setup for momentum continuation.
+
+**How calculated:** Middle Band = 20-day simple moving average. Upper/Lower Bands = Middle ± 2 standard deviations. Band Width = (Upper − Lower) / Middle × 100.
+
+**Stored in:** `bollinger_width` (band width %), plus `bb_position`, `bb_upper`, `bb_lower` in `metadata`
+
+---
+
+### OBV — On-Balance Volume
+
+**What it measures:** Whether volume is flowing into or out of a stock over time.
+
+**Why it matters:** Price can move without real conviction. If a stock rises on low volume, the move may not sustain. OBV confirms whether genuine buying (accumulation) or selling (distribution) backs the price trend.
+
+**How calculated:** Running total — add today's full volume when price closes up, subtract when price closes down. Then count what percentage of the last 10 days had OBV rising. 60%+ rising days = bullish accumulation. 40% or fewer = bearish distribution.
+
+**Previous bug fixed:** Earlier version used a percentage change threshold which was nearly impossible to trigger for large-cap stocks with OBV values in the tens of millions. Fixed to directional day count.
+
+**Stored in:** `obv_trend` (rising/falling/neutral), `obv_rising_pct`
+
+---
+
+### ADX — Average Directional Index
+
+**What it measures:** How strong the current trend is, on a scale of 0–100. Does NOT indicate direction — only strength.
+
+**Why it matters:** Momentum continuation only works in strong trends. ADX below 20 means the market is choppy and directionless — bad for this strategy. ADX above 30 means a strong trend is established and continuation is more reliable.
+
+**How calculated:** Measures the difference between upward and downward movement (DM+ and DM−) relative to True Range. Smoothed using Wilder's method over 14 days.
+
+**Score mapping used in scoring:**
+- ADX ≥ 40 → 100 points (very strong trend)
+- ADX ≥ 30 → 85 points (strong trend, ideal for momentum)
+- ADX ≥ 20 → 65 points (moderate trend, acceptable)
+- ADX ≥ 15 → 40 points (weak, borderline)
+- ADX < 15 → 15 points (choppy, penalised)
+
+**Previous bug fixed:** Earlier version used SMA instead of Wilder's smoothing, producing a noisy DX value instead of proper ADX.
+
+**Stored in:** `adx` (0–100 value), `adx_score` in the scoring breakdown
+
+---
+
+### EMA Stack (8 / 21 / 50 day)
+
+**What it measures:** Whether short, medium, and long-term trends are all aligned in the same direction simultaneously.
+
+**Why it matters:** When EMA8 > EMA21 > EMA50, all three timeframes are bullish. This is the classic momentum continuation setup — the short-term trend is pulling the medium-term trend above the long-term trend. When inverted (EMA8 < EMA21 < EMA50) all timeframes are pointing down.
+
+**How calculated:** Three Exponential Moving Averages over 8, 21, and 50 days. EMA applies more weight to recent prices. Formula: `EMA = PrevEMA + k × (Price − PrevEMA)` where `k = 2 / (period + 1)`.
+
+**Stored in:** `ema_stack_bullish` (true/false), `ema_stack_bearish` (true/false), plus `ema8`, `ema21`, `ema50` values in `metadata`
+
+---
+
+### Support and Resistance Levels
+
+**What it measures:** The nearest meaningful price level below current price where buyers have historically stepped in (support), and the nearest level above where sellers have previously appeared (resistance).
+
+**Why it matters:** Stop losses are anchored below support. The `tp1_near_wall` flag warns when a profit target sits just in front of resistance where price may stall.
+
+**How calculated:** Scans the last 60 bars for pivot highs and lows — local price extremes confirmed by 2 bars either side. Groups nearby pivots within 1.5% of each other into zones. Returns the nearest zone above and below current price.
+
+**Previous bug fixed:** Earlier version averaged all pivots together, producing support levels at prices that were never actually traded. Fixed with a clustering algorithm.
+
+**Stored in:** `support_level`, `resistance_level`
+
+---
+
+### Candlestick Pattern Detection
+
+**What it measures:** Whether the last 1–2 candles form a recognisable pattern.
+
+**Why it matters:** Carries only 5% weight in scoring. A single candle is noise over a 20–60 day hold. Included as minor confirmation only.
+
+**Patterns detected:** Hammer (bullish), Bullish Engulfing (bullish), Shooting Star (bearish), Bearish Engulfing (bearish), Doji (neutral/indecision).
+
+**Previous bug fixed:** Earlier version measured wicks from the open price instead of from the body top/bottom, producing incorrect pattern detection.
+
+**Stored in:** `candlestick_patterns` (array), `candlestick_patterns_pg` (PostgreSQL TEXT[] format)
+
+---
+
+## Trade Level Calculation
+
+For every signal that passes basic checks, WF5 calculates four precise price levels.
+
+### Entry Price
+Current market price at time of analysis. The system assumes the trader enters at market price.
+
+### Stop Loss
+
+The price at which the trader exits if the trade moves against them. A stop loss is not optional — it is the mechanism that protects against catastrophic losses.
+
+**BUY stop loss:**
+- ATR Stop = Entry − (ATR × sector multiplier)
+- Structural Stop = Nearest support level × 0.99 (1% below support)
+- Final stop = whichever is HIGHER (closer to entry). ATR is primary; switches to structural only if support is closer than ATR stop.
+
+**SHORT stop loss:**
+- ATR Stop = Entry + (ATR × sector multiplier)
+- Structural Stop = Nearest resistance level × 1.01 (1% above resistance)
+- Final stop = whichever is LOWER (closer to entry).
+
+**Sector ATR Multipliers:**
+
+| Sector | Multiplier | Reason |
+|--------|-----------|--------|
+| Technology, Energy | 1.5× | High volatility — tighter stops proportionate |
+| Consumer Cyclical, Healthcare, Communications | 1.75× | Moderate-high volatility |
+| Financials, Industrials, Real Estate, Materials | 2.0× | Average volatility — default |
+| Utilities, Consumer Defensive | 2.5× | Low volatility — wider stops needed |
+| Unknown (missing sector data) | 2.0× | Uses default until fixed upstream |
+
+### Take Profit 1 and Take Profit 2
+
+- **Risk Distance** = Entry − Stop Loss (in dollars per share)
+- **TP1** = Entry + (Risk × 1.8) — minimum acceptable reward
+- **TP2** = Entry + (Risk × 2.8) — more ambitious target if momentum continues
+
+Example: Stock at $100, stop at $94. Risk = $6. TP1 = $110.80. TP2 = $116.80.
+
+### TP1 Near Wall Flag
+After calculating TP1, the system checks whether the target is within 3% of a major resistance level (BUY) or support level (SHORT). If so, `tp1_near_wall = true` and a warning appears in the plain English summary. This does NOT reject the signal — it is information for the user.
+
+---
+
+## Signal Scoring System
+
+Every signal that passes the stop width filter receives a Deep Analysis Score from 0–100. Signals below 55 are rejected.
+
+### Scoring Weights
+
+| Component | Weight | What It Rewards |
+|-----------|--------|-----------------|
+| Technical Score (from WF4) | 35% | Strength of RSI, MACD, EMA signals from upstream screener. For SHORT signals, WF4's inverted scale is corrected — a WF4 score of 10 (strong short) becomes 90 here. |
+| Volume Confirmation (OBV) | 30% | OBV accumulation/distribution direction plus current volume relative to 20-day average. Volume must confirm price direction. |
+| ADX Trend Strength | 20% | How strong the current trend is. EMA stack alignment adds ±10–15 points bonus/penalty within this component. |
+| Volatility (ATR%) | 10% | Whether daily movement range suits a 20–60 day momentum trade. Too quiet or too erratic are both penalised. |
+| Candlestick Patterns | 5% | Whether last 1–2 bars show a recognisable pattern. Minor confirmation only. |
+
+### Volume Score Detail
+Starts at 40 (below neutral — must be earned):
+- +40 if OBV confirms signal direction
+- −20 if OBV contradicts signal direction
+- +15 if today's volume ≥ 1.5× the 20-day average
+- +10 additional if today's volume ≥ 2.5× the 20-day average
+- −15 if today's volume < 70% of average
+
+### SHORT Technical Score Inversion
+WF4 deliberately outputs SHORT signals on an inverted scale: `totalScore = 100 − (shortScore × modifier)`. A strong short signal from WF4 arrives with a score of 0–25, not 75–100. WF5 corrects this: `tScore = 100 − rawTechnicalScore` for SHORT signals. A WF4 score of 10 (very strong short) becomes 90 in WF5 scoring.
+
+### Market Regime Adjustment
+
+| Market Regime | Signal Type | Adjustment |
+|--------------|-------------|------------|
+| BULL (SPY above 200d SMA) | BUY | None |
+| BULL (SPY above 200d SMA) | SHORT | None |
+| BEAR (SPY below 200d SMA) | BUY | −10 points |
+| BEAR (SPY below 200d SMA) | SHORT | +10 points |
+
+### Conviction Levels
+
+| Score | Conviction | Meaning |
+|-------|-----------|---------|
+| 75+ | HIGH | Multiple strong confirming signals. High confidence. |
+| 65–74 | MEDIUM | Good signal, most factors aligned. |
+| 55–64 | LOW | Minimum passing score. Valid but weaker confirmation. |
+| Below 55 | REJECTED | Not written to database. |
+
+---
+
+## Filters (How Candidates Are Eliminated)
+
+Filters run in order. A signal rejected early never reaches later filters.
+
+### Pre-Processing Filters
+| Filter | Rule |
+|--------|------|
+| Setup Compatibility | Only accepts: momentum_continuation, momentum_breakout, breakout, golden_cross, death_cross, support_breakdown, breakdown, directional_long, directional_short. Rejects mean_reversion — contradicts momentum continuation. |
+| Minimum Bars | Requires ≥ 60 bars of OHLCV data. Fewer bars means EMA50 cannot calculate. |
+| Liquidity | Average Daily Dollar Volume must exceed $250,000 (20-day avg volume × price). Filters stocks too thin to exit cleanly over 20–60 days. |
+| Data Availability | ATR must calculate successfully. |
+
+### Level Filters
+| Filter | Rule |
+|--------|------|
+| Degenerate Levels | Rejected if stop loss ≥ entry price. Mathematical edge case protection. |
+| Stop Too Wide | Rejected if stop is more than 12% from entry. Protects user from excessive loss exposure. |
+| R:R Check | Math sanity check — R:R will always equal 1.8 since TP1 is set to exactly 1.8× risk. Only fails on degenerate edge cases. |
+
+### Score Filter
+Signals below 55 are rejected. Neutral baseline is 50, so 55 requires at least some confirming signals.
+
+### Earnings Warning (Not a Filter)
+Checks Yahoo Finance for earnings within 5 days. If found, adds a warning to the plain English summary. Does NOT reject the signal — Yahoo's earnings data is unreliable so hard-rejecting was causing too many false exclusions.
+
+### Sector Diversification Caps
+After scoring, all passing signals are sorted highest score first. Then caps are applied:
+- Maximum 15 BUY signals per sector
+- Maximum 10 SHORT signals per sector
+- Highest scoring signals always survive — lower scoring signals are dropped if their sector is full
+
+> ⚠️ **Known issue:** All tickers currently arrive as sector = 'Unknown' because the sector column in `at_ticker_universe` is not populated. All signals therefore compete in one bucket. Caps are temporarily raised from 6/5 to 15/10 to compensate. Once sector data is fixed upstream, restore to 6 BUY / 5 SHORT per sector.
+
+---
+
+## Database Columns — Complete Reference
+
+**Table:** `at_final_signals`
+
+### Identity Columns
+| Column | Type | Description |
+|--------|------|-------------|
+| ticker | TEXT | Stock ticker symbol. Primary identifier. |
+| signal_type | TEXT | BUY or SHORT. |
+| setup | TEXT | Named setup from WF4 (e.g. momentum_breakout, breakdown, golden_cross). |
+| analyzed_at | TIMESTAMP | When signal was written. Used in UPSERT conflict key — one record per ticker per day. |
+
+### Plain English Output
+| Column | Type | Description |
+|--------|------|-------------|
+| technical_summary | TEXT | Full plain English paragraph for the end user. Includes action, entry, stop, targets, max loss %, conviction, holding period, position sizing reminder, and any warnings. |
+
+### Score Columns
+| Column | Type | Description |
+|--------|------|-------------|
+| deep_analysis_score | INTEGER | Final WF5 score 0–100 after regime adjustment. Primary ranking score. |
+| technical_score | INTEGER | WF4's score. BUY: 75–100. SHORT: 0–25 (inverted in WF4, corrected in WF5 scoring). |
+| trend_score | INTEGER | WF4's trend component. High (~100) for BUY — expected. Low/null for SHORT — also expected and correct. |
+| momentum_score | INTEGER | WF4's momentum component (RSI, MACD, Stochastic). |
+| volume_confirm_score | INTEGER | WF5 OBV + volume ratio score. 30% weight. |
+| volatility_score | INTEGER | WF5 ATR% + Bollinger Width score. 10% weight. |
+| pattern_confirm_score | INTEGER | WF5 candlestick score. 5% weight. 50 = neutral (no pattern detected). |
+
+### Trade Level Columns
+| Column | Type | Description |
+|--------|------|-------------|
+| entry_price | NUMERIC | Current market price at analysis time. |
+| stop_loss | NUMERIC | Exit price if trade moves against you. ATR-based, anchored to S/R. |
+| take_profit_1 | NUMERIC | First target. Entry ± (risk × 1.8). |
+| take_profit_2 | NUMERIC | Second target. Entry ± (risk × 2.8). |
+| risk_reward_ratio | NUMERIC | Always approximately 1.8. Stored for records. |
+| stop_loss_pct | NUMERIC | Stop distance as % of entry. Always ≤ 12%. |
+
+### Indicator Columns
+| Column | Type | Description |
+|--------|------|-------------|
+| atr | NUMERIC | Average True Range in dollars. Wilder-smoothed 14-day. |
+| atr_pct | NUMERIC | ATR as % of current price. |
+| bollinger_width | NUMERIC | Band width as % of middle band. Low = squeeze. |
+| obv_trend | TEXT | rising, falling, or neutral. |
+| adx | NUMERIC | Trend strength 0–100. Wilder-smoothed. >30 = strong trend. |
+| support_level | NUMERIC | Nearest clustered pivot low below price. |
+| resistance_level | NUMERIC | Nearest clustered pivot high above price. |
+| wf4_rsi | NUMERIC | RSI from WF4 screening. Informational. |
+| candlestick_patterns | TEXT[] | Array of detected pattern names. Empty if none. |
+
+### Metadata Column (JSONB)
+Stores supplementary values for debugging and dashboard display:
+
+| Key | Description |
+|-----|-------------|
+| bb_position | Price position within Bollinger Bands as %. 0 = lower band, 100 = upper band. |
+| bb_upper / bb_lower | Exact dollar values of Bollinger Bands. |
+| volume_ratio | Today's volume ÷ 20-day average. >1.5 = strong volume. |
+| ema8 / ema21 / ema50 | Exact EMA values for chart visualisation. |
+| adx | Duplicate of adx column for JSON convenience. |
+| wf4_macd | MACD histogram value inherited from WF4. |
+
+---
+
+## Diagnostics Output
+
+After every run, the following is printed to the n8n execution log:
+
+```
+========== WF5 DEEP ANALYSIS STATS (v2.2) ==========
+Market Regime:              BULL
+Total candidates:           476
+Setup incompatible:         0
+No data / error:            0
+Insufficient bars (<60):    0
+Low liquidity (ADDV<$250k): 0
+Earnings warning flagged:   3 (informational — not skipped)
+Degenerate stop levels:     0
+R:R too low (< 1.8):        2
+Stop too wide (> 12%):      41
+Deep score too low (<55):   18
+Sector cap hit:             0
+PASSED (→ final_signals):   25
+=====================================================
+```
+
+Use this output to diagnose filter bottlenecks. If one counter is disproportionately large, that filter is the active constraint on signal count.
+
+---
+
+## Known Issues and Pending Fixes
+
+| Issue | Impact | Fix Required |
+|-------|--------|--------------|
+| Sector data is 'Unknown' for all tickers | Sector diversification caps not working. ATR multipliers all default to 2.0× | Populate sector column in `at_ticker_universe` table. Check LEFT JOIN in WF4 DB query. |
+| Sector caps temporarily raised | May allow too many signals from one industry sector in hot market conditions | Restore to MAX_SECTOR_BUY = 6, MAX_SECTOR_SHORT = 5 once sector data is fixed |
+| Yahoo earnings data unreliable | Earnings warnings may be inaccurate — past earnings sometimes returned as upcoming | Consider a dedicated earnings calendar API (e.g. Nasdaq, Finnhub) for more reliable data |
+
+---
+
+## Key Parameters (Quick Reference)
+
+| Parameter | Value | Description |
+|-----------|-------|-------------|
+| MIN_RR | 1.8 | Minimum reward-to-risk ratio |
+| MAX_STOP_PCT | 12% | Maximum stop loss distance |
+| MIN_DEEP_SCORE | 55 | Minimum passing score |
+| MAX_SECTOR_BUY | 15 | Max BUY signals per sector (temporary) |
+| MAX_SECTOR_SHORT | 10 | Max SHORT signals per sector (temporary) |
+| MIN_ADDV | $250,000 | Minimum average daily dollar volume |
+| EARNINGS_SKIP_DAYS | 5 | Days ahead to flag earnings |
+| DELAY_MS | 400ms | Delay between Yahoo API calls |
+| REGIME_BUY_PENALTY | 10 pts | Score deducted from BUY in bear market |
+| REGIME_SHORT_BOOST | 10 pts | Score added to SHORT in bear market |

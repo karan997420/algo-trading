@@ -1,0 +1,24 @@
+?column?
+CREATE UNIQUE INDEX final_signals_pkey ON public.at_final_signals USING btree (id);
+"CREATE UNIQUE INDEX idx_final_signals_unique_day ON public.at_final_signals USING btree (ticker, (((analyzed_at AT TIME ZONE 'UTC'::text))::date));"
+CREATE INDEX idx_final_signals_date ON public.at_final_signals USING btree ((((analyzed_at AT TIME ZONE 'UTC'::text))::date));
+CREATE INDEX idx_final_signals_ticker ON public.at_final_signals USING btree (ticker);
+CREATE INDEX idx_final_signals_signal ON public.at_final_signals USING btree (signal_type);
+CREATE INDEX idx_final_signals_score ON public.at_final_signals USING btree (deep_analysis_score DESC);
+CREATE INDEX idx_final_signals_alert ON public.at_final_signals USING btree (alerted) WHERE (alerted = false);
+"CREATE INDEX idx_final_signals_date_sentiment ON public.at_final_signals USING btree (analyzed_at, sentiment_score) WHERE ((signal_type)::text = ANY ((ARRAY['BUY'::character varying, 'SHORT'::character varying])::text[]));"
+CREATE UNIQUE INDEX ticker_universe_pkey ON public.at_ticker_universe USING btree (id);
+CREATE UNIQUE INDEX ticker_universe_ticker_key ON public.at_ticker_universe USING btree (ticker);
+CREATE INDEX idx_asset_class ON public.at_ticker_universe USING btree (asset_class);
+CREATE INDEX idx_active ON public.at_ticker_universe USING btree (active);
+CREATE INDEX idx_sector ON public.at_ticker_universe USING btree (sector);
+CREATE UNIQUE INDEX scan_candidates_pkey ON public.at_scan_candidates USING btree (id);
+CREATE INDEX idx_scan_date ON public.at_scan_candidates USING btree (((scanned_at)::date));
+CREATE INDEX idx_setup ON public.at_scan_candidates USING btree (setup);
+"CREATE UNIQUE INDEX scan_candidates_ticker_date_idx ON public.at_scan_candidates USING btree (ticker, ((scanned_at)::date));"
+"CREATE INDEX idx_signal_type ON public.at_scan_candidates USING btree (signal_type, scanned_at);"
+CREATE UNIQUE INDEX screened_tickers_pkey ON public.at_screened_tickers USING btree (id);
+"CREATE UNIQUE INDEX idx_unique_ticker_date ON public.at_screened_tickers USING btree (ticker, ((screened_at)::date));"
+CREATE INDEX idx_screened_date ON public.at_screened_tickers USING btree (((screened_at)::date));
+"CREATE INDEX IF NOT EXISTS idx_sentiment_snapshots_ticker_date
+  ON at_sentiment_snapshots (ticker, snapshot_date DESC);"

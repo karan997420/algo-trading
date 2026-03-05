@@ -1,0 +1,518 @@
+{
+  "name": "06_Sentiment_Analysis",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "0408950c-34cc-44b7-9340-61bbfdfa97a2",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -192,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  id,\n  ticker,\n  signal_type,\n  setup,\n  technical_score,\n  deep_analysis_score,\n  entry_price                              AS current_price,\n  wf4_rsi                                  AS rsi,\n  (metadata->>'wf4_macd')::NUMERIC         AS macd,\n  (metadata->>'volume_ratio')::NUMERIC     AS volume_ratio,\n  COALESCE(metadata->>'sector', 'Unknown') AS sector,\n  analyzed_at                              AS signal_date\nFROM at_final_signals\nWHERE DATE(analyzed_at) = CURRENT_DATE\n  AND signal_type IN ('BUY', 'SHORT')\n  AND sentiment_score IS NULL\nORDER BY COALESCE(deep_analysis_score, technical_score) DESC;",
+        "options": {}
+      },
+      "id": "d2d2c84c-609c-499a-9c16-3a2a13179ac2",
+      "name": "Fetch Today Signals",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        32,
+        368
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const signals = $input.all();\nif (!signals || signals.length === 0) {\n  throw new Error('WF6: No signals found for today with NULL sentiment. Either WF5 has not run yet or all signals are already enriched.');\n}\nconsole.log(`WF6 v4 Starting: ${signals.length} signals to enrich with sentiment via Finnhub`);\nreturn signals;"
+      },
+      "id": "4c89ff8c-a5e7-4ca6-904a-0101c27385ef",
+      "name": "Validate Signals Exist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        256,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "12601cdb-9439-48b5-9dd9-a44c2d341dc1",
+      "name": "Split Into Individual Signals",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        480,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Rate limit BEFORE API calls\n// Finnhub free tier = 60 calls/min\n// 4 calls per ticker (news, analyst, insider, price target)\n// 4000ms delay = 4 calls every 4s = 1 ticker/sec = 60 calls/min\nawait new Promise(resolve => setTimeout(resolve, 4000));\nreturn $input.all();"
+      },
+      "id": "146f8828-10af-4a7d-9e0f-0c6fb581730d",
+      "name": "Rate Limiter (1000ms)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://finnhub.io/api/v1/company-news?symbol={{ $json.ticker }}&from={{ $now.minus({days: 7}).toFormat('yyyy-MM-dd') }}&to={{ $now.toFormat('yyyy-MM-dd') }}&token=d6gcfm9r01qt4932ctt0d6gcfm9r01qt4932cttg",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "be3c3f01-6579-4b37-9bcc-0200c117acc6",
+      "name": "Finnhub - Fetch News",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        912,
+        96
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "=https://finnhub.io/api/v1/stock/recommendation?symbol={{ $json.ticker }}&token=d6gcfm9r01qt4932ctt0d6gcfm9r01qt4932cttg",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "58cf8a56-5720-417f-9421-853a178caace",
+      "name": "Finnhub - Fetch Analyst Ratings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        912,
+        272
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "=https://finnhub.io/api/v1/stock/insider-transactions?symbol={{ $json.ticker }}&token=d6gcfm9r01qt4932ctt0d6gcfm9r01qt4932cttg",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "c3f3bc36-e066-40a5-b846-c8b627e29d4a",
+      "name": "Finnhub - Fetch Insider Trading",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        912,
+        448
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "=https://finnhub.io/api/v1/stock/price-target?symbol={{ $json.ticker }}&token=d6gcfm9r01qt4932ctt0d6gcfm9r01qt4932cttg",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "f1a2b3c4-d5e6-7890-abcd-ef1234567890",
+      "name": "Finnhub - Fetch Price Target",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        912,
+        624
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "numberInputs": 4,
+        "options": {}
+      },
+      "id": "4e64e12e-85fa-4b10-bc70-07e0f1c1762e",
+      "name": "Merge - Wait For All API Responses",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1184,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// WF6 v4 SCORING ENGINE \u2014 Finnhub Sentiment Analysis\n// ============================================================\n// PURPOSE:\n//   Takes a single stock signal (BUY/SHORT) from WF5 and enriches\n//   it with sentiment data from 4 Finnhub API calls:\n//     1. Company news (last 7 days)\n//     2. Analyst consensus ratings (last 30 days, up to 3 periods)\n//     3. Insider transactions (last 60 days)\n//     4. Analyst price targets (current mean/high/low)\n//\n// OUTPUT:\n//   A sentiment_score (0-100), confidence_score, confidence_tier,\n//   trade_reason, risks, catalysts, and a snapshot payload for\n//   the daily drift tracking table.\n//\n// SCORING ARCHITECTURE:\n//   sentiment_score =\n//     40% \u00d7 newsScore       (event-pattern aware, volume-amplified)\n//     30% \u00d7 analystScore    (consensus counts + trend direction)\n//     20% \u00d7 priceTargetScore (mean target vs current price ratio)\n//     10% \u00d7 insiderScore    (net buy/sell signal, capped at 50%)\n//\n//   Each component only contributes proportionally to data available.\n//   If a component has no data its weight redistributes to others.\n//   Missing data defaults to neutral (50) \u2014 never penalised.\n//\n// CONFIDENCE:\n//   confidence_score = 70% technicalScore + 30% sentimentScore\n//   confidence_tier  = HIGH / MEDIUM / LOW based on score + agreement\n//\n// KEY FIXES vs v3:\n//   [1] Event pattern detection \u2014 phrases score higher than single words\n//   [2] Removed finance-neutral negative words (risk, concern, guidance)\n//   [3] Price target ratio added as 4th scoring component\n//   [4] News volume amplifier \u2014 more coverage = stronger signal\n//   [5] Agreement threshold lowered to 52/48 (was 55/45, too strict)\n//   [6] Analyst trend detection \u2014 compares period[0] vs period[1]\n//   [7] Insider effect capped at 50% (selling is structurally common)\n//   [8] No penalty for missing data \u2014 50 is correct neutral default\n//   [9] Snapshot payload written to at_sentiment_snapshots for drift\n// ============================================================\n\n// \u2500\u2500 Signal inputs from WF5 via Rate Limiter node \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// These values were written by WF5 and fetched by the\n// \"Fetch Today Signals\" query at the start of this workflow.\nconst signal       = $('Rate Limiter (1000ms)').item.json;\nconst ticker       = signal.ticker;\nconst signalType   = signal.signal_type;        // 'BUY' or 'SHORT'\nconst technicalScore = parseFloat(signal.deep_analysis_score || signal.technical_score || 50);\nconst rsi          = parseFloat(signal.rsi) || 50;\nconst volumeRatio  = parseFloat(signal.volume_ratio) || null;\nconst currentPrice = parseFloat(signal.current_price) || null;\n\n// \u2500\u2500 Look-ahead bias guard \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// All API data is filtered to only include information that\n// would have been available ON or BEFORE the signal date.\n// This prevents future data from leaking into historical signals,\n// which would create false backtesting results.\nconst signalDate    = signal.signal_date ? new Date(signal.signal_date) : new Date();\nconst sevenDaysAgo  = new Date(signalDate); sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);\nconst thirtyDaysAgo = new Date(signalDate); thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);\nconst sixtyDaysAgo  = new Date(signalDate); sixtyDaysAgo.setDate(sixtyDaysAgo.getDate() - 60);\n\n// \u2500\u2500 Safe array extractor \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Finnhub responses vary by endpoint:\n//   News/Analyst: returns a top-level array []\n//   Insider:      returns { data: [...] }\n//   Price Target: returns a single object {}\n// This helper normalises the first two cases safely.\n// continueOnFail on the HTTP nodes means we may receive\n// empty or error objects \u2014 this handles those gracefully.\nfunction safeArray(nodeData) {\n  try {\n    if (!nodeData || !nodeData.length) return [];\n    const d = nodeData[0]?.json;\n    if (!d) return [];\n    if (Array.isArray(d)) return d;\n    if (d.data && Array.isArray(d.data)) return d.data;\n    if (d.error) return [];\n    return [];\n  } catch { return []; }\n}\n\n// \u2500\u2500 Retrieve all 4 Finnhub API responses \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// All 4 nodes fired in parallel from Rate Limiter.\n// Merge node (waitForAll, 4 inputs) ensures we only reach\n// this scoring node once ALL 4 responses are received.\n// alwaysOutputData=true on each HTTP node guarantees Merge\n// always gets all 4 inputs even when Finnhub returns empty.\nconst finnhubNewsRaw  = safeArray($('Finnhub - Fetch News').all());\nconst finnhubAnalysts = safeArray($('Finnhub - Fetch Analyst Ratings').all());\n\n// Insider response is { data: [...] } \u2014 extract .data directly\nlet finnhubInsiderRaw = [];\ntry {\n  const insiderResp = $('Finnhub - Fetch Insider Trading').all();\n  finnhubInsiderRaw = insiderResp?.[0]?.json?.data || safeArray(insiderResp);\n} catch { finnhubInsiderRaw = []; }\n\n// Price target response is a single object { targetMean, targetHigh, targetLow, targetMedian }\nlet priceTargetData = null;\ntry {\n  const ptResp = $('Finnhub - Fetch Price Target').all();\n  if (ptResp?.[0]?.json?.targetMean) {\n    priceTargetData = ptResp[0].json;\n  }\n} catch { priceTargetData = null; }\n\nconsole.log(`[${ticker}] News: ${finnhubNewsRaw.length}, Analysts: ${finnhubAnalysts.length}, Insiders: ${finnhubInsiderRaw.length}, PriceTarget: ${priceTargetData?.targetMean || 'n/a'}`);\n\n// ============================================================\n// STEP 1: NEWS SCORING\n// ============================================================\n// Scores each article using two-tier detection:\n//\n// Tier 1 \u2014 Event pattern matching (regex phrases, stronger signal)\n//   Detects unambiguous market-moving events in headlines/summaries.\n//   Examples: \"beats earnings estimates\", \"raises guidance\", \"SEC investigation\"\n//   These score \u00b10.5 to \u00b10.9 per article (one event match max per article).\n//\n// Tier 2 \u2014 Single word matching (fallback, weaker signal)\n//   Only fires when no event pattern is detected.\n//   Scores \u00b10.2 per word hit.\n//\n// FIX vs v3: Removed finance-neutral words from NEGATIVE list.\n//   Words like \"risk\", \"concern\", \"guidance\", \"lower\", \"cut\", \"slowdown\"\n//   appear in ALL financial reporting regardless of actual sentiment.\n//   Including them caused a structural negative bias across all tickers.\n//\n// Volume amplifier applied after scoring:\n//   1-3 articles \u2192 dampen toward neutral (low conviction)\n//   8-15 articles \u2192 amplify away from neutral (strong narrative)\n//   Rationale: 15 articles in a week is a real market narrative event.\n// ============================================================\n\nconst POSITIVE_WORDS = new Set([\n  'beat','beats','exceeded','record','surge','surging','surged',\n  'rally','rallied','upgrade','upgraded','outperform','outperformed',\n  'bullish','growth','profit','profitable','breakthrough',\n  'partnership','acquisition','raised','increased','optimistic',\n  'upside','breakout','momentum','gain','gains','accelerating',\n  'strong','strength','recovery','recovering','overweight','positive',\n  'expand','expansion','buyback','dividend'\n]);\n\nconst NEGATIVE_WORDS = new Set([\n  'miss','misses','missed','decline','declining','declined',\n  'downgrade','downgraded','underperform','underperformed',\n  'bearish','loss','losses','warning','investigation','lawsuit',\n  'fine','penalty','layoff','layoffs','recall','shortfall',\n  'disappoint','disappointing','disappoints','contraction',\n  'bankrupt','bankruptcy','fraud','restatement','delisted'\n]);\n\n// Event patterns with explicit score values.\n// One match per article maximum to avoid double-counting.\n// Regex uses .{0,N} to allow natural language between key terms.\nconst POSITIVE_EVENTS = [\n  { re: /beat.{0,20}(earnings|revenue|estimate|expectation)/i,    score: 0.9 },\n  { re: /(earnings|revenue).{0,20}beat/i,                          score: 0.9 },\n  { re: /(raises?|raised).{0,15}(guidance|forecast|outlook)/i,    score: 0.8 },\n  { re: /price.{0,10}target.{0,15}(raised|increased|lifted)/i,    score: 0.7 },\n  { re: /(upgrades?|upgraded).{0,20}(buy|outperform|overweight)/i, score: 0.7 },\n  { re: /initiates?.{0,15}(buy|outperform|overweight)/i,           score: 0.6 },\n  { re: /(wins?|won|awarded).{0,20}(contract|deal)/i,              score: 0.6 },\n  { re: /strategic.{0,15}(partnership|acquisition|merger)/i,      score: 0.5 },\n  { re: /share.{0,10}(buyback|repurchase)/i,                       score: 0.5 },\n  { re: /dividend.{0,15}(increase|raise|hike)/i,                   score: 0.5 },\n  { re: /record.{0,15}(revenue|earnings|profit)/i,                 score: 0.7 }\n];\n\nconst NEGATIVE_EVENTS = [\n  { re: /miss.{0,20}(earnings|revenue|estimate|expectation)/i,    score: -0.9 },\n  { re: /(earnings|revenue).{0,20}miss/i,                          score: -0.9 },\n  { re: /(cuts?|cut|lower).{0,15}(guidance|forecast|outlook)/i,   score: -0.8 },\n  { re: /price.{0,10}target.{0,15}(cut|lowered|reduced)/i,        score: -0.7 },\n  { re: /(downgrades?|downgraded).{0,20}(sell|underperform)/i,    score: -0.7 },\n  { re: /sec.{0,15}(investigation|charges?|probe)/i,              score: -0.8 },\n  { re: /(class.{0,5}action|lawsuit).{0,20}(filed|against)/i,    score: -0.6 },\n  { re: /(ceo|cfo|coo).{0,15}(resigns?|departure|steps down)/i,   score: -0.6 },\n  { re: /secondary.{0,10}(offering|shares)/i,                     score: -0.5 },\n  { re: /going.{0,10}concern/i,                                    score: -0.9 },\n  { re: /bankruptcy|chapter.{0,5}(11|7)/i,                        score: -1.0 }\n];\n\nfunction scoreText(text) {\n  if (!text) return 0;\n  let score = 0;\n\n  // Tier 1: check for event patterns first (one match per article max)\n  for (const { re, score: s } of POSITIVE_EVENTS) {\n    if (re.test(text)) { score += s; break; }\n  }\n  for (const { re, score: s } of NEGATIVE_EVENTS) {\n    if (re.test(text)) { score += s; break; }\n  }\n\n  // Tier 2: single word fallback (lower weight than event patterns)\n  const words = text.toLowerCase().split(/\\W+/);\n  for (const w of words) {\n    if (POSITIVE_WORDS.has(w)) score += 0.2;\n    if (NEGATIVE_WORDS.has(w)) score -= 0.2;\n  }\n\n  // Clamp to [-1, +1] range\n  return Math.max(-1, Math.min(1, score));\n}\n\n// Filter to look-ahead window, score each article, keep top 20\nconst scoredNews = finnhubNewsRaw\n  .filter(a => {\n    // Finnhub datetime is Unix timestamp in seconds \u2014 convert to ms\n    const pub = new Date((a.datetime || 0) * 1000);\n    return pub >= sevenDaysAgo && pub <= signalDate;\n  })\n  .slice(0, 20)\n  .map(a => {\n    const title   = a.headline || '';\n    const summary = a.summary  || '';\n    const sentiment = parseFloat(scoreText(title + ' ' + summary).toFixed(3));\n    return {\n      title:     title.slice(0, 120),\n      url:       a.url || '',\n      source:    a.source || 'Unknown',\n      sentiment,\n      published: a.datetime ? new Date(a.datetime * 1000).toISOString() : null\n    };\n  });\n\nconst newsCount = scoredNews.length;\nconst avgNewsSentiment = newsCount > 0\n  ? scoredNews.reduce((s, n) => s + n.sentiment, 0) / newsCount\n  : 0;\n\n// Convert average sentiment [-1,+1] to score [0,100]\nlet rawNewsScore = newsCount > 0\n  ? Math.round(((avgNewsSentiment + 1) / 2) * 100)\n  : 50;\n\n// Volume amplifier: dampen weak coverage, amplify strong narrative\nconst volumeAmplifier = newsCount === 0 ? 1.0\n  : newsCount <= 3  ? 0.6    // low conviction \u2014 stay near neutral\n  : newsCount <= 7  ? 0.85   // moderate conviction\n  : newsCount <= 15 ? 1.2    // real narrative forming\n  : 1.4;                     // strong narrative event\n\nconst newsScore = Math.max(0, Math.min(100,\n  Math.round(50 + (rawNewsScore - 50) * volumeAmplifier)\n));\n\n// Pick the most opinionated headline for storage (highest |sentiment|)\nconst headlineSample = scoredNews.length > 0\n  ? [...scoredNews].sort((a, b) => Math.abs(b.sentiment) - Math.abs(a.sentiment))[0].title\n  : null;\n\n// ============================================================\n// STEP 2: ANALYST RATINGS\n// ============================================================\n// Finnhub returns monthly consensus snapshots (not individual ratings).\n// Each period contains aggregate counts: strongBuy, buy, hold, sell, strongSell.\n//\n// We take up to 3 most recent periods within 30 days of signal date.\n//\n// Weighted scoring per period:\n//   strongBuy \u00d7 1.0, buy \u00d7 0.7, hold \u00d7 0.0, sell \u00d7 -0.8, strongSell \u00d7 -1.0\n//   Normalised by total analyst count \u2192 range [-1, +1]\n//\n// FIX vs v3 \u2014 Trend detection:\n//   Compare period[0] (most recent) vs period[1] (prior month).\n//   If buy ratio is improving \u2192 +8 bonus to analystScore (improving trend)\n//   If buy ratio is deteriorating \u2192 -8 penalty (deteriorating trend)\n//   Rationale: direction of change is more predictive than static level\n//   for momentum continuation systems.\n// ============================================================\nconst analystSources  = [];\nconst analystRawScores = [];\n\nconst allPeriods = finnhubAnalysts\n  .filter(a => {\n    const dt = new Date(a.period || 0);\n    return dt >= thirtyDaysAgo && dt <= signalDate;\n  })\n  .slice(0, 3); // up to 3 periods for trend detection\n\nfor (const period of allPeriods) {\n  const strongBuy  = parseInt(period.strongBuy  || 0);\n  const buy        = parseInt(period.buy        || 0);\n  const hold       = parseInt(period.hold       || 0);\n  const sell       = parseInt(period.sell       || 0);\n  const strongSell = parseInt(period.strongSell || 0);\n  const total      = strongBuy + buy + hold + sell + strongSell;\n  if (total === 0) continue;\n\n  const weightedSum =\n    (strongBuy * 1.0) + (buy * 0.7) +\n    (hold      * 0.0) +\n    (sell * -0.8) + (strongSell * -1.0);\n\n  analystRawScores.push(weightedSum / total); // store raw for trend calc\n\n  // Dominant label = whichever category has the most analysts\n  const counts  = { 'Strong Buy': strongBuy, 'Buy': buy, 'Hold': hold, 'Sell': sell, 'Strong Sell': strongSell };\n  const dominant = Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];\n\n  analystSources.push({\n    firm: 'Consensus', rating: dominant, period: period.period,\n    strong_buy: strongBuy, buy, hold, sell,\n    strong_sell: strongSell, total_analysts: total, url: null\n  });\n}\n\nconst analystCount = analystSources.length;\nconst avgAnalystSentiment = analystCount > 0\n  ? analystRawScores.reduce((s, v) => s + v, 0) / analystCount\n  : 0;\n\nlet analystScore = analystCount > 0\n  ? Math.round(((avgAnalystSentiment + 1) / 2) * 100)\n  : 50;\n\n// Trend detection: period[0] is most recent, period[1] is prior month\nlet analystTrend = 'stable';\nif (analystRawScores.length >= 2) {\n  const drift = analystRawScores[0] - analystRawScores[1];\n  if (drift > 0.1) {\n    analystScore = Math.min(100, analystScore + 8);\n    analystTrend = 'improving';\n  } else if (drift < -0.1) {\n    analystScore = Math.max(0, analystScore - 8);\n    analystTrend = 'deteriorating';\n  }\n}\n\n// ============================================================\n// STEP 3: PRICE TARGET RATIO\n// ============================================================\n// Finnhub endpoint: /api/v1/stock/price-target\n// Returns: { targetMean, targetHigh, targetLow, targetMedian, lastUpdated }\n//\n// We compute: ratio = targetMean / currentPrice\n//\n// This measures structural optimism \u2014 where analysts collectively\n// think the stock should be relative to where it is now.\n// No historical data needed: even a single snapshot is informative.\n//\n// Score mapping:\n//   ratio >= 1.25 \u2192 85  (analysts see 25%+ upside)\n//   ratio >= 1.15 \u2192 75  (15-25% upside)\n//   ratio >= 1.05 \u2192 62  (5-15% upside)\n//   ratio >= 0.95 \u2192 50  (at or near fair value)\n//   ratio >= 0.85 \u2192 38  (stock above target, stretched)\n//   ratio <  0.85 \u2192 25  (significantly above target)\n//\n// Default: 50 (neutral) when no price target data available.\n// ============================================================\nlet priceTargetScore  = 50;\nlet priceTargetRatio  = null;\nlet priceTargetMean   = null;\n\nif (priceTargetData?.targetMean && currentPrice && currentPrice > 0) {\n  priceTargetMean  = parseFloat(priceTargetData.targetMean);\n  priceTargetRatio = priceTargetMean / currentPrice;\n\n  if      (priceTargetRatio >= 1.25) priceTargetScore = 85;\n  else if (priceTargetRatio >= 1.15) priceTargetScore = 75;\n  else if (priceTargetRatio >= 1.05) priceTargetScore = 62;\n  else if (priceTargetRatio >= 0.95) priceTargetScore = 50;\n  else if (priceTargetRatio >= 0.85) priceTargetScore = 38;\n  else                                priceTargetScore = 25;\n}\n\n// ============================================================\n// STEP 4: INSIDER TRADING\n// ============================================================\n// Finnhub endpoint: /api/v1/stock/insider-transactions\n// Returns: { data: [{ name, share, transactionCode, transactionDate }] }\n//\n// transactionCode: P = purchase (bullish), S = sale (bearish)\n// We look at last 60 days relative to signal date.\n//\n// Raw signal = (buyShares - sellShares) / totalShares \u2192 range [-1, +1]\n//\n// FIX vs v3 \u2014 Insider effect capped at 50%:\n//   Insider selling is structurally common for reasons unrelated\n//   to bearish conviction (options vesting, tax planning, diversification).\n//   Halving the raw signal prevents routine selling from over-penalising\n//   otherwise strong BUY signals.\n//   Only extreme net selling (rawSignal < -0.5) triggers a risk flag.\n// ============================================================\nconst insiderSources = [];\nlet buyShares = 0, sellShares = 0;\n\nfor (const i of finnhubInsiderRaw) {\n  const dt = new Date(i.transactionDate || 0);\n  if (dt < sixtyDaysAgo || dt > signalDate) continue;\n  const code   = (i.transactionCode || '').toUpperCase();\n  const shares = Math.abs(parseInt(i.share || i.change || 0));\n  if (shares === 0) continue;\n  if (code === 'P') {\n    buyShares += shares;\n    insiderSources.push({ type: 'Buy', name: i.name || 'Unknown', shares, date: i.transactionDate });\n  } else if (code === 'S') {\n    sellShares += shares;\n    insiderSources.push({ type: 'Sell', name: i.name || 'Unknown', shares, date: i.transactionDate });\n  }\n  if (insiderSources.length >= 10) break;\n}\n\nconst totalInsiderShares = buyShares + sellShares;\nconst rawInsiderSignal   = totalInsiderShares > 0\n  ? (buyShares - sellShares) / totalInsiderShares\n  : 0;\nconst insiderSignal = rawInsiderSignal * 0.5; // cap effect at 50%\n\n// ============================================================\n// STEP 5: COMPOSITE SENTIMENT SCORE\n// ============================================================\n// Combines all 4 components with proportional weighting.\n// Each component's weight scales with data availability:\n//   newsWeight    = min(newsCount / 8, 1.0)  \u2014 full weight at 8+ articles\n//   analystWeight = min(analystCount / 2, 1.0) \u2014 full weight at 2+ periods\n//   ptWeight      = 1.0 if price target exists, else 0\n//   insiderWeight = 1.0 if any insider trades exist, else 0\n//\n// Total weight is normalised so missing components redistribute\n// their weight to available components rather than anchoring at 50.\n//\n// Insider score conversion:\n//   insiderSignal range is [-0.5, +0.5] (after cap)\n//   Map to [0, 100]: insiderScore = ((signal + 0.5) / 1.0) \u00d7 100\n// ============================================================\nconst newsWeight     = Math.min(newsCount / 8, 1.0);\nconst analystWeight  = Math.min(analystCount / 2, 1.0);\nconst ptWeight       = priceTargetRatio !== null ? 1.0 : 0;\nconst insiderWeight  = totalInsiderShares > 0 ? 1.0 : 0;\n\nconst totalWeight =\n  (0.40 * newsWeight) +\n  (0.30 * analystWeight) +\n  (0.20 * ptWeight) +\n  (0.10 * insiderWeight);\n\n// Convert insider signal [-0.5, +0.5] \u2192 score [0, 100]\nconst insiderScore = Math.round(((insiderSignal + 0.5) / 1.0) * 100);\n\nconst weightedScore =\n  (newsScore        * 0.40 * newsWeight) +\n  (analystScore     * 0.30 * analystWeight) +\n  (priceTargetScore * 0.20 * ptWeight) +\n  (insiderScore     * 0.10 * insiderWeight);\n\nlet sentimentScore = totalWeight > 0\n  ? Math.round(weightedScore / totalWeight)\n  : 50;\nsentimentScore = Math.max(0, Math.min(100, sentimentScore));\n\n// ============================================================\n// STEP 6: SENTIMENT AGREES\n// ============================================================\n// Checks whether the sentiment score directionally supports\n// the signal type from WF5.\n//\n// FIX vs v3 \u2014 Threshold lowered from 55/45 to 52/48:\n//   In real markets, financial sentiment clusters between 45-60.\n//   The previous 55/45 threshold was too strict \u2014 most signals\n//   showed \"disagrees\" even when sentiment was mildly supportive.\n//   52/48 is a more realistic boundary while still being directional.\n// ============================================================\nconst sentimentAgrees = signalType === 'BUY'\n  ? sentimentScore >= 52\n  : sentimentScore <= 48;\n\n// ============================================================\n// STEP 7: CONFIDENCE SCORE\n// ============================================================\n// Blends technical conviction (from WF5) with sentiment conviction.\n// Technical score dominates (70%) as this is a technically-driven system.\n// Sentiment adds a 30% modifier \u2014 confirms or slightly reduces confidence.\n//\n// FIX vs v3 \u2014 Removed -8 penalty for no data:\n//   Neutral (50) is the mathematically correct default when sentiment\n//   data is absent, not a penalised state. The penalty was artificially\n//   lowering confidence for tickers with simply no news coverage.\n// ============================================================\nlet confidenceScore = Math.round(\n  (technicalScore * 0.70) + (sentimentScore * 0.30)\n);\nconfidenceScore = Math.max(0, Math.min(100, confidenceScore));\n\n// ============================================================\n// STEP 8: CONFIDENCE TIER\n// ============================================================\n// Three-tier classification for downstream filtering:\n//   HIGH   \u2014 strong confidence + sentiment agrees + news coverage\n//   MEDIUM \u2014 good confidence + either agrees or strong score alone\n//   LOW    \u2014 everything else (technically valid but lower conviction)\n// ============================================================\nlet confidenceTier;\nif      (confidenceScore >= 75 && sentimentAgrees && newsCount >= 2) confidenceTier = 'HIGH';\nelse if (confidenceScore >= 65 && sentimentAgrees)                   confidenceTier = 'MEDIUM';\nelse if (confidenceScore >= 72)                                       confidenceTier = 'MEDIUM';\nelse                                                                  confidenceTier = 'LOW';\n\n// ============================================================\n// STEP 9: RISKS & CATALYSTS\n// ============================================================\n// Generates human-readable flags based on signal conditions.\n// Risks are pushed when data contradicts the signal direction.\n// Catalysts are pushed when data confirms or amplifies the signal.\n// Both arrays are stored in the DB and surfaced in the UI layer.\n// ============================================================\nconst risks     = [];\nconst catalysts = [];\n\nif (signalType === 'BUY'   && rsi > 75) risks.push(`Overbought RSI (${rsi.toFixed(1)}) - possible short-term pullback`);\nif (signalType === 'SHORT' && rsi < 25) risks.push(`Oversold RSI (${rsi.toFixed(1)}) - possible short-term bounce`);\nif (newsCount === 0)                    risks.push('No recent news - sentiment based on technicals only');\nif (newsScore < 35 && signalType === 'BUY')    risks.push('Negative news momentum may create headwinds');\nif (newsScore > 65 && signalType === 'SHORT')  risks.push('Positive news contradicts bearish setup');\nif (analystCount === 0)                        risks.push('No recent analyst consensus data');\nif (analystScore < 35 && signalType === 'BUY') risks.push('Analyst consensus bearish - downgrade risk');\nif (analystTrend === 'deteriorating' && signalType === 'BUY')   risks.push('Analyst consensus trending negative month-over-month');\nif (analystTrend === 'deteriorating' && signalType === 'SHORT') catalysts.push('Analyst consensus deteriorating - supports short thesis');\nif (rawInsiderSignal < -0.5 && signalType === 'BUY')  risks.push('Heavy insider net selling detected');\nif (rawInsiderSignal >  0.5 && signalType === 'SHORT') risks.push('Heavy insider buying contradicts short thesis');\nif (priceTargetRatio !== null && priceTargetRatio < 0.95 && signalType === 'BUY')\n  risks.push(`Price above analyst targets (ratio: ${priceTargetRatio.toFixed(2)}) - limited upside`);\nif (newsCount > 0 && analystCount > 0 && Math.abs(newsScore - analystScore) > 30)\n  risks.push('News/analyst sentiment divergence - conflicting signals');\n\nif (analystTrend === 'improving') catalysts.push('Analyst consensus trending positive month-over-month');\nif (analystScore >= 62 && analystCount > 0) {\n  const lp = analystSources[0];\n  catalysts.push(`Analyst consensus: ${(lp?.strong_buy||0)+(lp?.buy||0)} buy vs ${(lp?.sell||0)+(lp?.strong_sell||0)} sell (${lp?.total_analysts} analysts)`);\n}\nif (newsScore >= 62)      catalysts.push(`Positive news momentum (${newsCount} articles, score ${newsScore}/100)`);\nif (newsCount >= 8)       catalysts.push(`High news volume (${newsCount} articles) - elevated market attention`);\nif (rawInsiderSignal > 0.4) catalysts.push('Significant insider net buying - management confidence');\nif (priceTargetRatio !== null && priceTargetRatio >= 1.15)\n  catalysts.push(`Analyst price targets ${((priceTargetRatio-1)*100).toFixed(0)}% above current price ($${priceTargetMean?.toFixed(2)})`);\nif (volumeRatio && volumeRatio > 1.5)\n  catalysts.push(`High volume conviction (${volumeRatio.toFixed(1)}x average)`);\n\n// ============================================================\n// STEP 10: TRADE REASON\n// ============================================================\n// Assembles a plain-English summary of the trade rationale.\n// Combines signal type, sentiment agreement, news tone,\n// analyst consensus direction, and insider activity.\n// Stored in DB and shown in the trading dashboard.\n// ============================================================\nconst direction  = signalType === 'BUY' ? 'bullish' : 'bearish';\nconst trendLabel = analystTrend !== 'stable' ? ` (${analystTrend} trend)` : '';\nconst ptLabel    = priceTargetRatio\n  ? ` Analyst targets ${((priceTargetRatio-1)*100).toFixed(0)}% ${priceTargetRatio >= 1 ? 'above' : 'below'} price.`\n  : '';\n\nconst tradeReason = [\n  `${signalType} signal on ${ticker} based on ${signal.setup || 'technical setup'}.`,\n  sentimentAgrees\n    ? `Sentiment confirms ${direction} setup (score: ${sentimentScore}/100).`\n    : `Sentiment neutral/mixed (score: ${sentimentScore}/100) - trade is technically driven.`,\n  newsCount > 0\n    ? `${newsCount} recent article${newsCount > 1 ? 's' : ''} lean ${newsScore >= 55 ? 'positive' : newsScore <= 45 ? 'negative' : 'neutral'}.`\n    : 'No recent news.',\n  analystCount > 0\n    ? `Analyst consensus ${analystScore >= 55 ? 'bullish' : analystScore <= 45 ? 'bearish' : 'neutral'}${trendLabel} (${analystSources[0]?.total_analysts || 0} analysts).${ptLabel}`\n    : `No recent analyst data.${ptLabel}`,\n  insiderSources.length > 0\n    ? `Insider activity: ${rawInsiderSignal > 0.2 ? 'net buying' : rawInsiderSignal < -0.2 ? 'net selling' : 'mixed'}.`\n    : ''\n].filter(Boolean).join(' ');\n\n// ============================================================\n// STEP 11: SENTIMENT SOURCES JSON\n// ============================================================\n// Stores the full evidence trail for each component.\n// Written to the sentiment_sources JSONB column in at_final_signals.\n// Includes top 5 news articles, analyst period breakdowns,\n// top 5 insider transactions, price target figures, and metadata.\n// The _meta block is used for debugging and audit purposes.\n// ============================================================\nconst sentimentSources = {\n  news:     scoredNews.slice(0, 5),\n  analysts: analystSources.slice(0, 3),\n  insiders: insiderSources.slice(0, 5),\n  social:   [],\n  price_target: priceTargetData ? {\n    mean:   priceTargetMean,\n    high:   priceTargetData.targetHigh   || null,\n    low:    priceTargetData.targetLow    || null,\n    median: priceTargetData.targetMedian || null,\n    ratio:  priceTargetRatio ? parseFloat(priceTargetRatio.toFixed(3)) : null\n  } : null,\n  _meta: {\n    version:             'v4.0',\n    generated_at:        new Date().toISOString(),\n    signal_date_used:    signalDate.toISOString(),\n    status:              (newsCount === 0 && analystCount === 0 && !priceTargetRatio) ? 'partial' : 'complete',\n    news_count:          newsCount,\n    analyst_periods:     analystCount,\n    analyst_trend:       analystTrend,\n    insider_count:       insiderSources.length,\n    volume_amplifier:    volumeAmplifier,\n    price_target_ratio:  priceTargetRatio ? parseFloat(priceTargetRatio.toFixed(3)) : null,\n    data_source:         'finnhub'\n  }\n};\n\n// Pre-build metadata merge string here so the SQL param $12\n// receives a simple string value \u2014 not an expression N8N must evaluate.\n// (Inline expressions in queryReplacement caused type errors in v3.)\nconst metadataMerge = JSON.stringify({\n  sentiment_version: 'v4.0',\n  sentiment_status:  sentimentSources._meta.status,\n  confidence_tier:   confidenceTier,\n  analyst_trend:     analystTrend\n});\n\n// ============================================================\n// STEP 12: OUTPUT\n// ============================================================\n// Returns a single item with all fields needed by:\n//   - Update DB - Core Fields    (sentiment scores + text fields)\n//   - Update DB - Sources JSON   (full evidence trail JSONB)\n//   - Insert Sentiment Snapshot  (daily drift tracking table)\n//\n// _debug block is for N8N execution log inspection only.\n// snapshot block is consumed by the Insert Sentiment Snapshot node.\n// ============================================================\nreturn [{\n  json: {\n    signal_id:         signal.id,\n    ticker,\n    signal_type:       signalType,\n    sentiment_score:   sentimentScore,\n    news_score:        newsScore,\n    social_score:      50,             // placeholder \u2014 no social data source yet\n    analyst_score:     analystScore,\n    news_count:        newsCount,\n    sentiment_agrees:  sentimentAgrees,\n    confidence_score:  confidenceScore,\n    confidence_tier:   confidenceTier,\n    headline_sample:   headlineSample,\n    trade_reason:      tradeReason,\n    risks,\n    catalysts,\n    sentiment_sources: sentimentSources,\n    sentiment_version: 'v4.0',\n    metadata_merge:    metadataMerge,\n    snapshot: {\n      ticker,\n      sentiment_score:  sentimentScore,\n      news_score:       newsScore,\n      analyst_score:    analystScore,\n      confidence_score: confidenceScore,\n      news_count:       newsCount,\n      analyst_trend:    analystTrend,\n      confidence_tier:  confidenceTier\n    },\n    _debug: {\n      newsWeight, analystWeight, ptWeight, insiderWeight, totalWeight,\n      rawInsiderSignal, insiderSignal, analystTrend,\n      volumeAmplifier, rawNewsScore, newsScore,\n      priceTargetRatio, priceTargetScore,\n      confidenceTier, analystCount, newsCount\n    }\n  }\n}];\n"
+      },
+      "id": "a77a2ef1-4f75-4f19-819a-4a1627356312",
+      "name": "Score Sentiment & Build Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1456,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE at_final_signals SET\n  sentiment_score    = $1,\n  news_score         = $2,\n  social_score       = $3,\n  analyst_score      = $4,\n  news_count         = $5,\n  sentiment_agrees   = $6,\n  headline_sample    = $7,\n  confidence_score   = $8,\n  trade_reason       = $9,\n  risks              = $10,\n  catalysts          = $11,\n  metadata           = COALESCE(metadata, '{}'::jsonb) || $12::jsonb\nWHERE id = $13;",
+        "options": {
+          "queryReplacement": "=={{ $json.sentiment_score }},={{ $json.news_score }},={{ $json.social_score }},={{ $json.analyst_score }},={{ $json.news_count }},={{ $json.sentiment_agrees }},={{ $json.headline_sample ?? '' }},={{ $json.confidence_score }},={{ $json.trade_reason }},={{ $json.risks }},={{ $json.catalysts }},={{ $json.metadata_merge }},={{ $json.signal_id }}"
+        }
+      },
+      "id": "a9449622-95e1-49e2-8090-5950aefc8754",
+      "name": "Update DB - Core Fields",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1680,
+        176
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE at_final_signals SET\n  sentiment_sources      = $1::jsonb,\n  sentiment_last_updated = NOW(),\n  sentiment_version      = $2\nWHERE id = $3;",
+        "options": {
+          "queryReplacement": "=={{ JSON.stringify($json.sentiment_sources) }},={{ $json.sentiment_version }},={{ $json.signal_id }}"
+        }
+      },
+      "id": "0c7b9e1c-9e38-4135-b1fb-ba5c1d66dcb6",
+      "name": "Update DB - Sources JSON",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1680,
+        560
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO at_sentiment_snapshots\n  (ticker, snapshot_date, sentiment_score, news_score, analyst_score,\n   confidence_score, news_count, analyst_trend, confidence_tier)\nVALUES\n  ($1, CURRENT_DATE, $2, $3, $4, $5, $6, $7, $8)\nON CONFLICT (ticker, snapshot_date)\nDO UPDATE SET\n  sentiment_score  = EXCLUDED.sentiment_score,\n  news_score       = EXCLUDED.news_score,\n  analyst_score    = EXCLUDED.analyst_score,\n  confidence_score = EXCLUDED.confidence_score,\n  news_count       = EXCLUDED.news_count,\n  analyst_trend    = EXCLUDED.analyst_trend,\n  confidence_tier  = EXCLUDED.confidence_tier;",
+        "options": {
+          "queryReplacement": "=={{ $json.snapshot.ticker }},={{ $json.snapshot.sentiment_score }},={{ $json.snapshot.news_score }},={{ $json.snapshot.analyst_score }},={{ $json.snapshot.confidence_score }},={{ $json.snapshot.news_count }},={{ $json.snapshot.analyst_trend }},={{ $json.snapshot.confidence_tier }}"
+        }
+      },
+      "id": "b2c3d4e5-f6a7-8901-bcde-f23456789012",
+      "name": "Insert Sentiment Snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1680,
+        368
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "af4d54dd-72d5-42dc-8e12-e02ad3dd077b",
+      "name": "Continue Loop",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COUNT(*)                                                          AS total_signals,\n  COUNT(*) FILTER (WHERE sentiment_score IS NOT NULL)               AS enriched,\n  COUNT(*) FILTER (WHERE sentiment_score IS NULL)                   AS null_count,\n  COUNT(*) FILTER (WHERE sentiment_agrees = true)                   AS sentiment_agrees_count,\n  COUNT(*) FILTER (WHERE (metadata->>'confidence_tier') = 'HIGH')   AS high_confidence,\n  COUNT(*) FILTER (WHERE (metadata->>'confidence_tier') = 'MEDIUM') AS medium_confidence,\n  COUNT(*) FILTER (WHERE (metadata->>'confidence_tier') = 'LOW')    AS low_confidence,\n  ROUND(AVG(sentiment_score), 1)                                    AS avg_sentiment,\n  ROUND(AVG(confidence_score), 1)                                   AS avg_confidence\nFROM at_final_signals\nWHERE DATE(analyzed_at) = CURRENT_DATE\n  AND signal_type IN ('BUY', 'SHORT');",
+        "options": {}
+      },
+      "id": "4841e655-50ea-4ad7-8fa9-791e7eca3ffd",
+      "name": "Fetch Run Summary",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        704,
+        -48
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const s = $input.first().json;\nconst report = [\n  '============================================',\n  '  WF6 v4 SENTIMENT COMPLETE (Finnhub)',\n  '============================================',\n  `  Date:              ${new Date().toISOString().split('T')[0]}`,\n  `  Total signals:     ${s.total_signals}`,\n  `  Enriched:          ${s.enriched}`,\n  `  Still NULL:        ${s.null_count}`,\n  `  Sentiment agrees:  ${s.sentiment_agrees_count}`,\n  '',\n  '  Confidence Tiers:',\n  `    HIGH:    ${s.high_confidence}`,\n  `    MEDIUM:  ${s.medium_confidence}`,\n  `    LOW:     ${s.low_confidence}`,\n  '',\n  `  Avg Sentiment:     ${s.avg_sentiment}/100`,\n  `  Avg Confidence:    ${s.avg_confidence}/100`,\n  '============================================'\n].join('\\n');\nconsole.log(report);\nreturn [{ json: { report, ...s } }];"
+      },
+      "id": "28ab2249-7ad8-4511-87d8-5fbd163c6b53",
+      "name": "Build Run Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        -48
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Today Signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Today Signals": {
+      "main": [
+        [
+          {
+            "node": "Validate Signals Exist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Signals Exist": {
+      "main": [
+        [
+          {
+            "node": "Split Into Individual Signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Into Individual Signals": {
+      "main": [
+        [
+          {
+            "node": "Fetch Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rate Limiter (1000ms)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rate Limiter (1000ms)": {
+      "main": [
+        [
+          {
+            "node": "Finnhub - Fetch News",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Finnhub - Fetch Analyst Ratings",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Finnhub - Fetch Insider Trading",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Finnhub - Fetch Price Target",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finnhub - Fetch News": {
+      "main": [
+        [
+          {
+            "node": "Merge - Wait For All API Responses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finnhub - Fetch Analyst Ratings": {
+      "main": [
+        [
+          {
+            "node": "Merge - Wait For All API Responses",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Finnhub - Fetch Insider Trading": {
+      "main": [
+        [
+          {
+            "node": "Merge - Wait For All API Responses",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Finnhub - Fetch Price Target": {
+      "main": [
+        [
+          {
+            "node": "Merge - Wait For All API Responses",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Merge - Wait For All API Responses": {
+      "main": [
+        [
+          {
+            "node": "Score Sentiment & Build Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Sentiment & Build Output": {
+      "main": [
+        [
+          {
+            "node": "Update DB - Core Fields",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Update DB - Sources JSON",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Insert Sentiment Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update DB - Core Fields": {
+      "main": [
+        [
+          {
+            "node": "Continue Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update DB - Sources JSON": {
+      "main": [
+        [
+          {
+            "node": "Continue Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Sentiment Snapshot": {
+      "main": [
+        [
+          {
+            "node": "Continue Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue Loop": {
+      "main": [
+        [
+          {
+            "node": "Split Into Individual Signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Run Summary": {
+      "main": [
+        [
+          {
+            "node": "Build Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "versionId": "wf6-v4.1-commented",
+  "meta": {
+    "instanceId": "0551f4b421e902112793c0d8ae6180dfae150e19f788470a55cf48264ec1438c"
+  },
+  "id": "st6uuIoHAug3ylb7Pi0Oh",
+  "tags": []
+}

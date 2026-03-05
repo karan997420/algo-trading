@@ -1,0 +1,6 @@
+constraint_sql
+ALTER TABLE public.at_final_signals ADD CONSTRAINT final_signals_pkey PRIMARY KEY (id);
+ALTER TABLE public.at_scan_candidates ADD CONSTRAINT scan_candidates_pkey PRIMARY KEY (id);
+ALTER TABLE public.at_screened_tickers ADD CONSTRAINT screened_tickers_pkey PRIMARY KEY (id);
+ALTER TABLE public.at_ticker_universe ADD CONSTRAINT ticker_universe_pkey PRIMARY KEY (id);
+ALTER TABLE public.at_ticker_universe ADD CONSTRAINT ticker_universe_ticker_key UNIQUE (ticker);

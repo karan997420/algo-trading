@@ -1,0 +1,160 @@
+{
+  "name": "03_Pre_Screening_Polygon_Improved",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT ticker, asset_class, exchange, market_cap\nFROM ticker_universe\nWHERE active = true\nAND asset_class IN ('stock', 'etf');",
+        "options": {}
+      },
+      "id": "fetch-our-universe",
+      "name": "Fetch Our Universe",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [440, 400],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get the most recent trading day (skip weekends)\nconst today = new Date();\nlet targetDate = new Date(today);\n\n// Go back 1 day\ntargetDate.setDate(targetDate.getDate() - 1);\n\n// If it's Sunday (0), go back to Friday\nif (targetDate.getDay() === 0) {\n  targetDate.setDate(targetDate.getDate() - 2);\n}\n// If it's Saturday (6), go back to Friday\nelse if (targetDate.getDay() === 6) {\n  targetDate.setDate(targetDate.getDate() - 1);\n}\n\nconst formatDate = (date) => {\n  return date.toISOString().split('T')[0];\n};\n\nconst formattedDate = formatDate(targetDate);\n\nconsole.log(`Using market date: ${formattedDate} (${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][targetDate.getDay()]})`);\n\nreturn [{\n  json: {\n    targetDate: formattedDate\n  }\n}];"
+      },
+      "id": "prepare-date",
+      "name": "Prepare Date (Skip Weekends)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [640, 400]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.polygon.io/v2/aggs/grouped/locale/us/market/stocks/{{ $json.targetDate }}?adjusted=true&apiKey=26FXU5afR9CCybZNv0ELBnzdB3GV8sUe",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "fetch-polygon-grouped",
+      "name": "Fetch ALL Stocks (1 Call)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [840, 400],
+      "notes": "Single API call gets ALL US stocks and ETFs",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Match Polygon data with our universe and calculate metrics\nconst ourTickers = $('Fetch Our Universe').all();\nconst polygonResponse = $input.first().json;\n\n// Build lookup\nconst ourTickerSet = new Set();\nconst tickerMetadata = {};\n\nourTickers.forEach(item => {\n  const ticker = item.json.ticker;\n  ourTickerSet.add(ticker);\n  tickerMetadata[ticker] = {\n    asset_class: item.json.asset_class,\n    exchange: item.json.exchange,\n    market_cap: item.json.market_cap\n  };\n});\n\nconsole.log(`Our universe: ${ourTickerSet.size} tickers`);\n\n// Validate Polygon response\nif (!polygonResponse || polygonResponse.status !== 'OK') {\n  const errorMsg = polygonResponse?.error || polygonResponse?.status || 'Unknown error';\n  console.error('Polygon API error:', errorMsg);\n  throw new Error(`Polygon API error: ${errorMsg}`);\n}\n\nif (!polygonResponse.results || !Array.isArray(polygonResponse.results)) {\n  throw new Error('Invalid Polygon response structure - no results array');\n}\n\nconsole.log(`Polygon returned: ${polygonResponse.results.length} tickers`);\n\nconst results = [];\nlet matchedCount = 0;\nlet processedCount = 0;\n\n// Process each ticker from Polygon\nfor (const bar of polygonResponse.results) {\n  const ticker = bar.T; // Ticker symbol\n  \n  // Only process tickers in our universe\n  if (!ourTickerSet.has(ticker)) {\n    continue;\n  }\n  \n  matchedCount++;\n  \n  const metadata = tickerMetadata[ticker];\n  \n  // Extract OHLCV data\n  const open = bar.o;\n  const high = bar.h;\n  const low = bar.l;\n  const close = bar.c;\n  const volume = bar.v;\n  const vwap = bar.vw || close;\n  \n  // Skip if no valid data\n  if (!close || close === 0 || !volume) {\n    console.log(`${ticker}: Invalid data (close=${close}, volume=${volume})`);\n    continue;\n  }\n  \n  processedCount++;\n  \n  // Calculate metrics\n  const currentPrice = close;\n  const dollarVolume = volume * currentPrice;\n  const priceRange = low > 0 ? ((high - low) / low * 100) : 0;\n  const dailyChange = open > 0 ? ((close - open) / open * 100) : 0;\n  \n  // === LIQUIDITY SCORE (0-100) ===\n  let liquidityScore = 0;\n  \n  if (volume > 5000000) liquidityScore += 40;\n  else if (volume > 1000000) liquidityScore += 30;\n  else if (volume > 500000) liquidityScore += 20;\n  else if (volume > 100000) liquidityScore += 10;\n  \n  if (dollarVolume > 100000000) liquidityScore += 40;\n  else if (dollarVolume > 50000000) liquidityScore += 30;\n  else if (dollarVolume > 10000000) liquidityScore += 20;\n  else if (dollarVolume > 5000000) liquidityScore += 10;\n  \n  if (currentPrice >= 5 && currentPrice <= 1000) liquidityScore += 20;\n  \n  // === PRICE ACTION SCORE (0-100) ===\n  let priceActionScore = 0;\n  \n  if (Math.abs(dailyChange) > 5) priceActionScore += 40;\n  else if (Math.abs(dailyChange) > 2) priceActionScore += 20;\n  else if (Math.abs(dailyChange) > 1) priceActionScore += 10;\n  \n  if (priceRange > 10) priceActionScore += 30;\n  else if (priceRange > 5) priceActionScore += 20;\n  else if (priceRange > 2) priceActionScore += 10;\n  \n  if (volume > 1000000) priceActionScore += 30;\n  else if (volume > 500000) priceActionScore += 15;\n  \n  // === FILTERS ===\n  const filterReasons = [];\n  \n  if (currentPrice < 5) filterReasons.push('price_too_low');\n  if (currentPrice > 1000) filterReasons.push('price_too_high');\n  if (volume < 100000) filterReasons.push('low_volume');\n  if (dollarVolume < 5000000) filterReasons.push('low_dollar_volume');\n  if (liquidityScore < 30) filterReasons.push('low_liquidity_score');\n  \n  const passesFilters = filterReasons.length === 0;\n  \n  results.push({\n    json: {\n      ticker,\n      asset_class: metadata.asset_class,\n      exchange: metadata.exchange,\n      current_price: parseFloat(currentPrice.toFixed(2)),\n      avg_volume: Math.round(volume),\n      dollar_volume: Math.round(dollarVolume),\n      market_cap: metadata.market_cap,\n      price_change: parseFloat(dailyChange.toFixed(2)),\n      price_range: parseFloat(priceRange.toFixed(2)),\n      liquidity_score: Math.round(liquidityScore),\n      price_action_score: Math.round(priceActionScore),\n      total_score: Math.round((liquidityScore + priceActionScore) / 2),\n      passes_filters: passesFilters,\n      filter_reasons: filterReasons\n    }\n  });\n}\n\nconst passedCount = results.filter(r => r.json.passes_filters).length;\n\nconsole.log(`\\n=== SCREENING RESULTS ===`);\nconsole.log(`Universe size: ${ourTickerSet.size}`);\nconsole.log(`Matched with Polygon: ${matchedCount}`);\nconsole.log(`Processed (valid data): ${processedCount}`);\nconsole.log(`Passed filters: ${passedCount}`);\nconsole.log(`Failed filters: ${results.length - passedCount}`);\nconsole.log(`Pass rate: ${(passedCount/results.length*100).toFixed(1)}%`);\n\nif (results.length === 0) {\n  throw new Error('No tickers were processed - check Polygon API response');\n}\n\nreturn results;"
+      },
+      "id": "process-and-score",
+      "name": "Match & Score All Tickers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1040, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "passes-filter",
+              "leftValue": "={{ $json.passes_filters }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-passed",
+      "name": "Filter Passed Only",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1240, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO screened_tickers (\n  ticker, screened_at, liquidity_score, price_action_score,\n  market_cap, avg_volume, dollar_volume, passes_filters, filter_reasons\n)\nVALUES (\n  $1, NOW(), $2, $3, $4, $5, $6, $7, $8\n)\nON CONFLICT (ticker, (screened_at::DATE))\nDO UPDATE SET\n  liquidity_score = EXCLUDED.liquidity_score,\n  price_action_score = EXCLUDED.price_action_score,\n  market_cap = EXCLUDED.market_cap,\n  avg_volume = EXCLUDED.avg_volume,\n  dollar_volume = EXCLUDED.dollar_volume,\n  passes_filters = EXCLUDED.passes_filters,\n  filter_reasons = EXCLUDED.filter_reasons,\n  screened_at = NOW();",
+        "options": {
+          "queryReplacement": "={{ $json.ticker }},={{ $json.liquidity_score }},={{ $json.price_action_score }},={{ $json.market_cap }},={{ $json.avg_volume }},={{ $json.dollar_volume }},={{ $json.passes_filters }},={{ '{' + $json.filter_reasons.join(',') + '}' }}"
+        }
+      },
+      "id": "write-db",
+      "name": "Write to Database",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1440, 400],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n  COUNT(*) as total_screened,\n  COUNT(CASE WHEN passes_filters = true THEN 1 END) as passed,\n  COUNT(CASE WHEN passes_filters = false THEN 1 END) as failed,\n  ROUND(AVG(CASE WHEN passes_filters = true THEN liquidity_score END)::numeric, 1) as avg_liquidity,\n  ROUND(AVG(CASE WHEN passes_filters = true THEN price_action_score END)::numeric, 1) as avg_price_action,\n  ROUND(AVG(CASE WHEN passes_filters = true THEN total_score END)::numeric, 1) as avg_total_score\nFROM screened_tickers\nWHERE screened_at::DATE = CURRENT_DATE;",
+        "options": {}
+      },
+      "id": "summary",
+      "name": "Generate Summary",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1640, 400],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{"node": "Fetch Our Universe", "type": "main", "index": 0}]]
+    },
+    "Fetch Our Universe": {
+      "main": [[{"node": "Prepare Date (Skip Weekends)", "type": "main", "index": 0}]]
+    },
+    "Prepare Date (Skip Weekends)": {
+      "main": [[{"node": "Fetch ALL Stocks (1 Call)", "type": "main", "index": 0}]]
+    },
+    "Fetch ALL Stocks (1 Call)": {
+      "main": [[{"node": "Match & Score All Tickers", "type": "main", "index": 0}]]
+    },
+    "Match & Score All Tickers": {
+      "main": [[{"node": "Filter Passed Only", "type": "main", "index": 0}]]
+    },
+    "Filter Passed Only": {
+      "main": [[{"node": "Write to Database", "type": "main", "index": 0}]]
+    },
+    "Write to Database": {
+      "main": [[{"node": "Generate Summary", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

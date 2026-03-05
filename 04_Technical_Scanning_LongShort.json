@@ -1,0 +1,305 @@
+{
+  "name": "04_Technical_Scanning_LongShort",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "def92b3a-75e2-4959-8d6e-48df3cef1d2d",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1984,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT ticker, liquidity_score, price_action_score\nFROM screened_tickers\nWHERE screened_at::DATE = CURRENT_DATE\nAND passes_filters = true\nORDER BY (liquidity_score + price_action_score) DESC;",
+        "options": {}
+      },
+      "id": "0200c2e2-6519-4037-ab8b-b4136a14eb16",
+      "name": "Fetch Screened Tickers",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        -1760,
+        -112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// LONG/SHORT TECHNICAL ANALYSIS ENGINE — v3.3\n// Fixes based on diagnostic run data:\n//\n// FIX 1 — SHORT elite filter rewritten (was killing 100% of shorts)\n//   Root cause: shortScore avg=79, but totalScore = round(79 * 1.05) = 83\n//   which is way above the old `totalScore > 35` threshold.\n//   The old threshold was designed for an inverted scale that no longer exists.\n//   Fix: filter on raw shortScore directly (must be > 75 to classify,\n//   so elite filter just needs to confirm quality via component scores).\n//   totalScore for SHORT is now still computed for output/DB but NOT used\n//   as a gate — trendScore, momentumScore, and RSI gates do the filtering.\n//\n// FIX 2 — BUY regime modifier too aggressive (was dropping 75% of BUYs)\n//   buyRegimeModifier=0.9 pulled longScore avg 81 → totalScore ~73,\n//   dropping 98/130 classified BUYs below the 75 gate.\n//   Fix: soften penalty from -0.15/-0.10 to -0.08/-0.05.\n//   Bear market should discourage longs, not eliminate them entirely.\n//   New floor: 0.87 (was 0.75).\n//\n// FIX 3 — Volume pre-filter too aggressive (dropping 66% of universe)\n//   1742/2640 tickers dropped at volume < 2M gate.\n//   Fix: lowered to 500K. Still filters true illiquid stocks.\n//   Component volumeScore already penalises low relative volume — \n//   the pre-filter just needs to remove truly untradeable names.\n//\n// v3.3 changes:\n// FIX 4 — SHORT totalScore inverted to match BUY semantic scale\n//   SHORT scores were 80–93 (higher than BUYs at 75–88) making DB comparison\n//   misleading. Now SHORT totalScore = 100 - (shortScore × modifier).\n//   Result: strong shorts score LOW (0–20), strong buys score HIGH (75–100).\n//   technical_score in DB is now always: high=bullish, low=bearish.\n//\n// FIX 5 — Parabolic move filter added for BUY signals\n//   Stocks with RSI > 88 are in parabolic territory (e.g. SNSE: RSI 90.7,\n//   momentum_10d +211%). These are high reversal risk, not clean entries.\n//   Added RSI > 88 exclusion gate in BUY elite filter.\n// ============================================================\n\nconst DIAGNOSTICS_MODE = true; // set false to silence stat logs\n\nconst sparkResponse = $input.first().json;\n\nif (!sparkResponse.spark || !sparkResponse.spark.result) {\n  console.log('Invalid Yahoo Spark response');\n  return [];\n}\n\nconst results = [];\nconst sparkResults = sparkResponse.spark.result;\n\n// ── DIAGNOSTIC COUNTERS ──────────────────────────────────────\nconst stats = {\n  total_input:             0,\n  dropped_no_response:     0,\n  dropped_bars:            0,\n  dropped_price:           0,\n  dropped_volume:          0,\n  dropped_compression:     0,\n  scored:                  0,\n  classified_buy:          0,\n  classified_short:        0,\n  classified_hold:         0,\n  filtered_buy_score:      0,\n  filtered_buy_trend:      0,\n  filtered_buy_momentum:   0,\n  filtered_buy_rsi:        0,\n  filtered_short_trend:    0,   // trendScore > 45 (was > 40, slightly relaxed)\n  filtered_short_momentum: 0,   // momentumScore > 45\n  filtered_short_rsi:      0,   // rsi > 55\n  passed_buy:              0,\n  passed_short:            0,\n  long_score_samples:      [],\n  short_score_samples:     [],\n  trend_score_samples:     [],\n  momentum_score_samples:  [],\n};\n\n// ── SPY REQUIRED ─────────────────────────────────────────────\nconst spyData = sparkResults.find(t => t.symbol === 'SPY');\nif (!spyData || !spyData.response || spyData.response.length === 0) {\n  console.log('ERROR: SPY data not found in results.');\n  console.log('Symbols received:', sparkResults.map(t => t.symbol).join(', '));\n  return [];\n}\nconst spyCloses = spyData.response[0].indicators.quote[0].close.filter(Boolean);\nconsole.log(`SPY bars available: ${spyCloses.length}`);\n\n\n// ============================================================\n// INDICATOR FUNCTIONS\n// ============================================================\n\nfunction calculateEMA(prices, period) {\n  if (!prices || prices.length < period) return null;\n  const k = 2 / (period + 1);\n  let ema = prices.slice(0, period).reduce((a, b) => a + b, 0) / period;\n  for (let i = period; i < prices.length; i++) {\n    ema = (prices[i] - ema) * k + ema;\n  }\n  return ema;\n}\n\nfunction calculateSMA(prices, period) {\n  if (!prices || prices.length < period) return null;\n  return prices.slice(-period).reduce((a, b) => a + b, 0) / period;\n}\n\nfunction calculateRSI(prices, period = 14) {\n  if (!prices || prices.length < period + 1) return null;\n  let gain = 0, loss = 0;\n  for (let i = 1; i <= period; i++) {\n    const change = prices[i] - prices[i - 1];\n    if (change > 0) gain += change;\n    else loss += Math.abs(change);\n  }\n  let avgGain = gain / period;\n  let avgLoss = loss / period;\n  for (let i = period + 1; i < prices.length; i++) {\n    const change = prices[i] - prices[i - 1];\n    avgGain = ((avgGain * (period - 1)) + (change > 0 ? change : 0)) / period;\n    avgLoss = ((avgLoss * (period - 1)) + (change < 0 ? Math.abs(change) : 0)) / period;\n  }\n  if (avgLoss === 0) return 100;\n  return 100 - (100 / (1 + avgGain / avgLoss));\n}\n\nfunction calculateMACD(prices) {\n  if (!prices || prices.length < 35) return null;\n  const macdSeries = [];\n  for (let i = 26; i <= prices.length; i++) {\n    const slice = prices.slice(0, i);\n    const e12 = calculateEMA(slice, 12);\n    const e26 = calculateEMA(slice, 26);\n    if (e12 !== null && e26 !== null) macdSeries.push(e12 - e26);\n  }\n  if (macdSeries.length < 9) return null;\n  const macdLine = macdSeries[macdSeries.length - 1];\n  const signalLine = calculateEMA(macdSeries, 9);\n  if (signalLine === null) return null;\n  return { macd: macdLine, signal: signalLine, histogram: macdLine - signalLine };\n}\n\nfunction calculateStochastic(closes, period = 14) {\n  if (!closes || closes.length < period) return null;\n  const recentPrices = closes.slice(-period);\n  const currentClose = closes[closes.length - 1];\n  const high = Math.max(...recentPrices);\n  const low = Math.min(...recentPrices);\n  if (high === low) return 50;\n  return ((currentClose - low) / (high - low)) * 100;\n}\n\nfunction calculateMomentum(prices, period = 10) {\n  if (!prices || prices.length < period + 1) return null;\n  const prev = prices[prices.length - 1 - period];\n  if (prev === 0) return 0;\n  return ((prices[prices.length - 1] / prev) - 1) * 100;\n}\n\nfunction calculateRelativeVolume(volumes, currentVolume, period = 20) {\n  if (!volumes || volumes.length < period || !currentVolume) return null;\n  const avgVolume = calculateSMA(volumes, period);\n  if (!avgVolume || avgVolume === 0) return null;\n  return currentVolume / avgVolume;\n}\n\nfunction detectMACrossover(prices, fastPeriod, slowPeriod, lookback = 5) {\n  if (!prices || prices.length < slowPeriod + lookback) return { golden: false, death: false };\n  let prevFastAboveSlow = null;\n  let golden = false, death = false;\n  for (let i = prices.length - lookback; i <= prices.length; i++) {\n    const slice = prices.slice(0, i);\n    const fast = calculateEMA(slice, fastPeriod);\n    const slow = calculateSMA(slice, slowPeriod);\n    if (fast === null || slow === null) continue;\n    const fastAboveSlow = fast > slow;\n    if (prevFastAboveSlow !== null) {\n      if (!prevFastAboveSlow && fastAboveSlow) golden = true;\n      if (prevFastAboveSlow && !fastAboveSlow) death = true;\n    }\n    prevFastAboveSlow = fastAboveSlow;\n  }\n  return { golden, death };\n}\n\nfunction avg(arr) {\n  if (!arr || arr.length === 0) return null;\n  return Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);\n}\n\n\n// ============================================================\n// MARKET REGIME (from SPY)\n// ============================================================\n\nconst spyEma50  = calculateEMA(spyCloses, 50);\nconst spySma200 = calculateSMA(spyCloses, 200);\nconst spyRsi    = calculateRSI(spyCloses, 14);\n\nconst marketBull     = spyEma50 !== null && spySma200 !== null ? spyEma50 > spySma200 : true;\nconst marketMomentum = spyRsi !== null ? spyRsi > 50 : true;\n\n// FIX 2: Softened regime modifiers\n// Old: -0.15 / -0.10 → floor 0.75 (too aggressive, cut 75% of BUYs)\n// New: -0.08 / -0.05 → floor 0.87 (discourages longs in bear, doesn't eliminate them)\nconst buyRegimeModifier = (() => {\n  let mod = 1.0;\n  if (!marketBull)     mod -= 0.08;\n  if (!marketMomentum) mod -= 0.05;\n  return parseFloat(mod.toFixed(2)); // range: 0.87 – 1.00\n})();\n\n// SHORT modifier: bear market boosts shorts (kept from v3.1)\nconst shortRegimeModifier = (() => {\n  let mod = 1.0;\n  if (!marketBull)     mod += 0.10;\n  if (!marketMomentum) mod += 0.05;\n  return parseFloat(Math.min(mod, 1.15).toFixed(2));\n})();\n\nconsole.log(`Regime — Bull: ${marketBull}, Momentum: ${marketMomentum}, SPY RSI: ${spyRsi?.toFixed(1)}, BuyMod: ${buyRegimeModifier}, ShortMod: ${shortRegimeModifier}`);\n\n\n// ============================================================\n// PROCESS EACH TICKER\n// ============================================================\n\nfor (const tickerData of sparkResults) {\n\n  if (tickerData.symbol === 'SPY') continue;\n  stats.total_input++;\n\n  if (!tickerData.response || tickerData.response.length === 0) {\n    stats.dropped_no_response++;\n    continue;\n  }\n\n  const response = tickerData.response[0];\n  const meta     = response.meta;\n  const closes   = response.indicators?.quote?.[0]?.close?.filter(Boolean);\n  const volumes  = response.indicators?.quote?.[0]?.volume?.filter(Boolean);\n\n  if (!closes || closes.length < 200) { stats.dropped_bars++;   continue; }\n\n  const currentPrice        = closes[closes.length - 1];\n  const regularMarketVolume = meta.regularMarketVolume;\n\n  if (currentPrice < 5)            { stats.dropped_price++;  continue; }\n\n  // FIX 3: Volume gate lowered 2M → 500K\n  // 2M was dropping 66% of the universe (1742/2640 tickers).\n  // volumeScore component already penalises low relative volume — \n  // this gate just removes truly untradeable names.\n  if (regularMarketVolume < 500000) { stats.dropped_volume++; continue; }\n\n  // ── INDICATORS ─────────────────────────────────────────────\n  const ema9   = calculateEMA(closes, 9);\n  const ema21  = calculateEMA(closes, 21);\n  const ema50  = calculateEMA(closes, 50);\n  const sma200 = calculateSMA(closes, 200);\n\n  const rsi        = calculateRSI(closes, 14);\n  const rsi7       = calculateRSI(closes, 7);\n  const macd       = calculateMACD(closes);\n  const prevMacd   = calculateMACD(closes.slice(0, -1));\n  const stoch      = calculateStochastic(closes, 14);\n  const momentum10 = calculateMomentum(closes, 10);\n\n  const fiftyTwoWeekHigh = meta.fiftyTwoWeekHigh;\n  const fiftyTwoWeekLow  = meta.fiftyTwoWeekLow;\n\n  const recent50   = closes.slice(-50);\n  const resistance = Math.max(...recent50);\n  const support    = Math.min(...recent50);\n  const range50    = (resistance - support) / support;\n\n  if (range50 < 0.04) { stats.dropped_compression++; continue; }\n\n  const relVolume = calculateRelativeVolume(volumes, regularMarketVolume, 20);\n  const maCross   = detectMACrossover(closes, 50, 200, 5);\n\n  let relativeStrength = null;\n  if (spyCloses.length >= 21 && closes.length >= 21) {\n    const tickerReturn20 = (closes[closes.length - 1] / closes[closes.length - 21]) - 1;\n    const spyReturn20    = (spyCloses[spyCloses.length - 1] / spyCloses[spyCloses.length - 21]) - 1;\n    relativeStrength = tickerReturn20 - spyReturn20;\n  }\n\n  stats.scored++;\n\n  // ── 1. TREND SCORE ──────────────────────────────────────────\n  let trendScore = 50;\n  if (ema9 && ema21 && ema50) {\n    if (ema9 > ema21 && ema21 > ema50) trendScore += 20;\n    else if (ema9 < ema21 && ema21 < ema50) trendScore -= 20;\n  }\n  if (ema21)  { currentPrice > ema21  ? trendScore += 5  : trendScore -= 5;  }\n  if (ema50)  { currentPrice > ema50  ? trendScore += 5  : trendScore -= 5;  }\n  if (sma200) { currentPrice > sma200 ? trendScore += 15 : trendScore -= 15; }\n  if (ema9 && ema50) {\n    const spread = (ema9 - ema50) / ema50;\n    if (spread > 0.05) trendScore += 5;\n    else if (spread < -0.05) trendScore -= 5;\n  }\n  if (relativeStrength !== null) {\n    if (relativeStrength > 0.03) trendScore += 10;\n    else if (relativeStrength < -0.03) trendScore -= 10;\n  }\n  trendScore = Math.max(0, Math.min(100, trendScore));\n  stats.trend_score_samples.push(trendScore);\n\n  // ── 2. MOMENTUM SCORE ───────────────────────────────────────\n  let momentumScore = 50;\n  if (rsi !== null) {\n    if (rsi > 70)                    { trendScore > 60 ? momentumScore += 10 : momentumScore -= 10; }\n    else if (rsi > 60)               momentumScore += 8;\n    else if (rsi >= 40 && rsi <= 60) momentumScore += 0;\n    else if (rsi < 40 && rsi >= 30)  momentumScore -= 10;\n    else if (rsi < 30)               momentumScore -= 15;\n  }\n  if (stoch !== null && stoch !== undefined) {\n    if (stoch > 80) momentumScore += 5;\n    else if (stoch < 20) momentumScore -= 5;\n  }\n  if (macd && prevMacd) {\n    const histSlope = macd.histogram - prevMacd.histogram;\n    if (macd.histogram > 0) {\n      momentumScore += 5;\n      if (histSlope > 0) momentumScore += 5;\n    } else {\n      momentumScore -= 5;\n      if (histSlope < 0) momentumScore -= 5;\n    }\n  } else if (macd) {\n    macd.histogram > 0 ? momentumScore += 5 : momentumScore -= 5;\n  }\n  if (momentum10 !== null) {\n    if (momentum10 > 5)  momentumScore += 10;\n    else if (momentum10 < -5) momentumScore -= 10;\n  }\n  momentumScore = Math.max(0, Math.min(100, momentumScore));\n  stats.momentum_score_samples.push(momentumScore);\n\n  // ── 3. VOLUME SCORE ─────────────────────────────────────────\n  let volumeScore = 50;\n  if (relVolume !== null) {\n    if (relVolume > 2.0)      volumeScore += 25;\n    else if (relVolume > 1.5) volumeScore += 15;\n    else if (relVolume > 1.0) volumeScore += 5;\n    else if (relVolume < 0.5) volumeScore -= 25;\n    else if (relVolume < 0.7) volumeScore -= 15;\n  } else if (regularMarketVolume) {\n    if (regularMarketVolume > 5000000)      volumeScore += 15;\n    else if (regularMarketVolume > 1000000) volumeScore += 5;\n    else if (regularMarketVolume < 500000)  volumeScore -= 25;\n  }\n  volumeScore = Math.max(0, Math.min(100, volumeScore));\n\n  // ── 4. PATTERN SCORES ───────────────────────────────────────\n  let bullishPatternScore = 0;\n  let bearishPatternScore = 0;\n  const patterns = [];\n\n  if (fiftyTwoWeekHigh && currentPrice > fiftyTwoWeekHigh * 0.99 && momentum10 !== null && momentum10 > 3) {\n    bullishPatternScore += 30;\n    patterns.push('confirmed_52w_breakout');\n  }\n  if (resistance > 0) {\n    const dist = ((resistance - currentPrice) / currentPrice) * 100;\n    if (dist < 2 && dist > -1 && momentum10 !== null && momentum10 > 2) {\n      bullishPatternScore += 20;\n      patterns.push('near_resistance');\n    }\n  }\n  if (maCross.golden) {\n    bullishPatternScore += 30;\n    patterns.push('golden_cross');\n  } else if (ema50 && sma200 && ema50 > sma200) {\n    bullishPatternScore += 10;\n    patterns.push('bullish_ma_alignment');\n  }\n  if (rsi !== null && rsi7 !== null && rsi < 35 && rsi7 > rsi) {\n    bullishPatternScore += 20;\n    patterns.push('rsi_reversal');\n  }\n\n  if (fiftyTwoWeekLow && currentPrice < fiftyTwoWeekLow * 1.01) {\n    bearishPatternScore += 30;\n    patterns.push('confirmed_52w_breakdown');\n  }\n  if (support > 0 && currentPrice < support * 0.98) {\n    bearishPatternScore += 25;\n    patterns.push('support_breakdown');\n  }\n  if (maCross.death) {\n    bearishPatternScore += 30;\n    patterns.push('death_cross');\n  } else if (ema50 && sma200 && ema50 < sma200) {\n    bearishPatternScore += 10;\n    patterns.push('bearish_ma_alignment');\n  }\n\n  const patternScore = Math.max(bullishPatternScore, bearishPatternScore);\n\n  // ── DIRECTIONAL SCORES ──────────────────────────────────────\n  let longScore = Math.round(\n    (trendScore          * 0.35) +\n    (momentumScore       * 0.30) +\n    (volumeScore         * 0.10) +\n    (bullishPatternScore * 0.15) +\n    (relativeStrength !== null && relativeStrength > 0 ? 10 : 0)\n  );\n\n  let shortScore = Math.round(\n    ((100 - trendScore)    * 0.35) +\n    ((100 - momentumScore) * 0.30) +\n    (volumeScore           * 0.10) +\n    (bearishPatternScore   * 0.15) +\n    (relativeStrength !== null && relativeStrength < 0 ? 10 : 0)\n  );\n\n  // Volatility expansion bonus\n  if (range50 > 0.12) {\n    if (patterns.includes('confirmed_52w_breakout') || patterns.includes('golden_cross'))  longScore  += 5;\n    if (patterns.includes('confirmed_52w_breakdown') || patterns.includes('death_cross'))  shortScore += 5;\n  }\n\n\n  // ============================================================\n  // SETUP CLASSIFICATION\n  // ============================================================\n\n  let setup = 'neutral';\n  let signalType = 'HOLD';\n  let totalScore = 0;\n\n  const isLongDominant  = longScore > shortScore;\n  const isShortDominant = shortScore > longScore;\n\n  // --- BULLISH ---\n  if (isLongDominant && longScore > 75) {\n    stats.classified_buy++;\n    stats.long_score_samples.push(longScore);\n\n    if (trendScore > 65 && momentumScore > 65)                                                         setup = 'momentum_breakout';\n    else if (rsi !== null && rsi < 35 && trendScore > 50)                                              setup = 'mean_reversion';\n    else if (patterns.includes('confirmed_52w_breakout') || patterns.includes('golden_cross'))         setup = 'breakout';\n    else if (rsi !== null && rsi > 50 && rsi < 70 && trendScore > 60 && momentum10 !== null && momentum10 > 3) setup = 'momentum_continuation';\n    else                                                                                                setup = 'directional_long';\n\n    signalType = 'BUY';\n    totalScore = Math.round(longScore * buyRegimeModifier);\n  }\n\n  // --- BEARISH ---\n  else if (isShortDominant && shortScore > 75) {\n    stats.classified_short++;\n    stats.short_score_samples.push(shortScore);\n\n    if (trendScore < 30 && momentumScore < 35)                                                         setup = 'breakdown';\n    else if (patterns.includes('death_cross'))                                                         setup = 'death_cross';\n    else if (rsi !== null && rsi > 75 && momentum10 !== null && momentum10 < -3)                      setup = 'distribution';\n    else if (patterns.includes('support_breakdown') || patterns.includes('confirmed_52w_breakdown'))   setup = 'support_breakdown';\n    else if (trendScore < 35 && momentumScore < 40 && momentum10 !== null && momentum10 < -5)          setup = 'momentum_breakdown';\n    else                                                                                               setup = 'directional_short';\n\n    signalType = 'SHORT';\n    // totalScore for SHORT is INVERTED onto the same semantic scale as BUY:\n    //   BUY  strong signal → HIGH score (75–100)  e.g. longScore 81  → totalScore 77\n    //   SHORT strong signal → LOW score  (0–25)   e.g. shortScore 79 → totalScore 17\n    // This means technical_score in your DB is always: high=bullish, low=bearish.\n    // Formula: 100 - (shortScore × shortRegimeModifier)\n    totalScore = Math.round(100 - (shortScore * shortRegimeModifier));\n  }\n\n  else {\n    stats.classified_hold++;\n  }\n\n  if (signalType === 'HOLD') continue;\n\n\n  // ============================================================\n  // ELITE FILTERING\n  // ============================================================\n\n  if (signalType === 'BUY') {\n    // totalScore gate: longScore * buyRegimeModifier must clear 75\n    // With softened modifier (min 0.87), longScore needs to be ~86+ to pass in bear market\n    if (totalScore < 75)                                         { stats.filtered_buy_score++;    continue; }\n    if (trendScore < 60)                                         { stats.filtered_buy_trend++;    continue; }\n    if (momentumScore < 55)                                      { stats.filtered_buy_momentum++; continue; }\n    if (setup !== 'mean_reversion' && rsi !== null && rsi < 40) { stats.filtered_buy_rsi++;      continue; }\n    // Parabolic move filter: RSI > 88 signals a stock that has moved too far too fast\n    // (e.g. SNSE: RSI 90.7, momentum_10d +211% — high reversal risk, not a clean entry)\n    if (rsi !== null && rsi > 88) { stats.filtered_buy_rsi++;  continue; }\n    stats.passed_buy++;\n  }\n\n  if (signalType === 'SHORT') {\n    // FIX 1: Filter on component scores directly, not totalScore\n    // shortScore already cleared > 75 to get classified — now just verify\n    // the underlying trend and momentum are genuinely weak\n    if (trendScore > 45)              { stats.filtered_short_trend++;    continue; } // slightly relaxed from 40\n    if (momentumScore > 45)           { stats.filtered_short_momentum++; continue; } // slightly relaxed from 40\n    if (rsi !== null && rsi > 55)     { stats.filtered_short_rsi++;      continue; }\n    stats.passed_short++;\n  }\n\n\n  // ============================================================\n  // OUTPUT\n  // ============================================================\n\n  results.push({\n    json: {\n      ticker:          tickerData.symbol,\n      setup,\n      signal_type:     signalType,\n      strength:        parseFloat((totalScore / 100).toFixed(2)),\n      trend_score:     trendScore,\n      momentum_score:  momentumScore,\n      volume_score:    volumeScore,\n      pattern_score:   patternScore,\n      total_score:     totalScore,\n      current_price:   parseFloat(currentPrice.toFixed(2)),\n      rsi:             rsi  !== null ? parseFloat(rsi.toFixed(2))  : null,\n      rsi7:            rsi7 !== null ? parseFloat(rsi7.toFixed(2)) : null,\n      macd:            macd ? parseFloat(macd.macd.toFixed(4))      : null,\n      macd_histogram:  macd ? parseFloat(macd.histogram.toFixed(4)) : null,\n      support:         parseFloat(support.toFixed(2)),\n      resistance:      parseFloat(resistance.toFixed(2)),\n      relative_volume: relVolume ? parseFloat(relVolume.toFixed(2)) : null,\n      patterns,\n      metadata: JSON.stringify({\n        ema9:                  ema9   ? parseFloat(ema9.toFixed(2))   : null,\n        ema21:                 ema21  ? parseFloat(ema21.toFixed(2))  : null,\n        ema50:                 ema50  ? parseFloat(ema50.toFixed(2))  : null,\n        sma200:                sma200 ? parseFloat(sma200.toFixed(2)) : null,\n        stochastic:            stoch  !== null ? parseFloat(stoch.toFixed(2)) : null,\n        momentum_10d:          momentum10 !== null ? parseFloat(momentum10.toFixed(2)) : null,\n        macd_signal:           macd   ? parseFloat(macd.signal.toFixed(4))    : null,\n        relative_strength_20d: relativeStrength !== null ? parseFloat(relativeStrength.toFixed(4)) : null,\n        golden_cross_detected: maCross.golden,\n        death_cross_detected:  maCross.death,\n        regime_bull:           marketBull,\n        regime_momentum:       marketMomentum,\n        buy_regime_modifier:   buyRegimeModifier,\n        short_regime_modifier: shortRegimeModifier,\n        long_score_raw:        longScore,\n        short_score_raw:       shortScore,\n        fifty_two_week_high:   fiftyTwoWeekHigh,\n        fifty_two_week_low:    fiftyTwoWeekLow\n      })\n    }\n  });\n}\n\n\n// ============================================================\n// DIAGNOSTIC OUTPUT\n// ============================================================\n\nif (DIAGNOSTICS_MODE) {\n  console.log('\\n========== PIPELINE STATS ==========');\n  console.log(`Input tickers (excl SPY):   ${stats.total_input}`);\n  console.log(`--- PRE-FILTER DROPS ---`);\n  console.log(`  No response:              ${stats.dropped_no_response}`);\n  console.log(`  Insufficient bars (<200): ${stats.dropped_bars}`);\n  console.log(`  Price < $5:               ${stats.dropped_price}`);\n  console.log(`  Volume < 500K:            ${stats.dropped_volume}`);\n  console.log(`  Compression (range<4%):   ${stats.dropped_compression}`);\n  console.log(`Passed pre-filters:         ${stats.scored}`);\n  console.log(`--- CLASSIFICATION ---`);\n  console.log(`  Classified BUY:           ${stats.classified_buy}  (longScore avg: ${avg(stats.long_score_samples)})`);\n  console.log(`  Classified SHORT:         ${stats.classified_short}  (shortScore avg: ${avg(stats.short_score_samples)})`);\n  console.log(`  Classified HOLD:          ${stats.classified_hold}`);\n  console.log(`  Avg trendScore:           ${avg(stats.trend_score_samples)}`);\n  console.log(`  Avg momentumScore:        ${avg(stats.momentum_score_samples)}`);\n  console.log(`--- ELITE FILTER DROPS ---`);\n  console.log(`  BUY  — totalScore < 75:   ${stats.filtered_buy_score}`);\n  console.log(`  BUY  — trendScore < 60:   ${stats.filtered_buy_trend}`);\n  console.log(`  BUY  — momentum < 55:     ${stats.filtered_buy_momentum}`);\n  console.log(`  BUY  — RSI < 40:          ${stats.filtered_buy_rsi}`);\n  console.log(`  SHORT— trendScore > 45:   ${stats.filtered_short_trend}`);\n  console.log(`  SHORT— momentum > 45:     ${stats.filtered_short_momentum}`);\n  console.log(`  SHORT— RSI > 55:          ${stats.filtered_short_rsi}`);\n  console.log(`--- FINAL OUTPUT ---`);\n  console.log(`  Passed BUY:               ${stats.passed_buy}`);\n  console.log(`  Passed SHORT:             ${stats.passed_short}`);\n  console.log(`=====================================\\n`);\n}\n\nconsole.log(`✓ ${results.length} shortlisted candidates (BUY + SHORT)`);\nreturn results;"
+      },
+      "id": "d7869346-0b9e-47b1-a1ff-277e1317fd10",
+      "name": "Technical Analysis Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -576,
+        -80
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO scan_candidates (\n  ticker, scanned_at, setup, signal_type, strength, \n  technical_score, trend_score, momentum_score, volume_score, pattern_score,\n  current_price, rsi, macd, metadata\n)\nVALUES (\n  $1, NOW(), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::JSONB\n)\nON CONFLICT (ticker, (scanned_at::DATE))\nDO UPDATE SET\n  setup = EXCLUDED.setup,\n  signal_type = EXCLUDED.signal_type,\n  strength = EXCLUDED.strength,\n  technical_score = EXCLUDED.technical_score,\n  trend_score = EXCLUDED.trend_score,\n  momentum_score = EXCLUDED.momentum_score,\n  volume_score = EXCLUDED.volume_score,\n  pattern_score = EXCLUDED.pattern_score,\n  current_price = EXCLUDED.current_price,\n  rsi = EXCLUDED.rsi,\n  macd = EXCLUDED.macd,\n  metadata = EXCLUDED.metadata,\n  scanned_at = NOW();",
+        "options": {
+          "queryReplacement": "={{ $json.ticker }},={{ $json.setup }},={{ $json.signal_type }},={{ $json.strength }},={{ $json.total_score }},={{ $json.trend_score }},={{ $json.momentum_score }},={{ $json.volume_score }},={{ $json.pattern_score }},={{ $json.current_price }},={{ $json.rsi }},={{ $json.macd }},={{ $json.metadata }}"
+        }
+      },
+      "id": "6b99c370-da18-405f-aba9-6d5e3f5e565b",
+      "name": "Write to scan_candidates",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        -352,
+        -80
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 1
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -176,
+        -80
+      ],
+      "id": "8189a16d-c68c-47ab-a85b-44d00cca95f9",
+      "name": "Wait1",
+      "webhookId": "b6554130-99b6-4051-aeda-c6718718ace4"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// BATCH YAHOO SPARK FETCHER — v2\n// Fixes vs original:\n//   1. SPY forcibly injected into universe so regime filter\n//      and relative strength always have benchmark data\n//   2. Range changed 3mo → 1y (3mo = ~63 bars, engine needs\n//      200 bars minimum for SMA200 — almost everything was\n//      being silently dropped at the 200-bar gate)\n//   3. Deduplication guard so SPY isn't double-fetched if it\n//      already exists in the incoming ticker universe\n// ============================================================\n\nconst items = $input.all();\nconst BATCH_SIZE = 20;\nconst allTickerData = [];\n\nconst delay = ms => new Promise(resolve => setTimeout(resolve, ms));\n\n// ── INJECT SPY FIRST ────────────────────────────────────────\n// SPY must be present for the analysis engine to calculate:\n//   - Market regime (SPY EMA50 vs SMA200, SPY RSI)\n//   - Relative strength (ticker 20d return vs SPY 20d return)\n// Filter out any existing SPY entry from universe to avoid duplicates\nconst universeTickers = items\n  .map(item => item.json.ticker)\n  .filter(t => t && t !== 'SPY');\n\nconst allTickers = ['SPY', ...universeTickers];\n\nconsole.log(`Total tickers to fetch: ${allTickers.length} (universe: ${universeTickers.length} + SPY)`);\n\n// ── BATCH FETCH ─────────────────────────────────────────────\nconst totalBatches = Math.ceil(allTickers.length / BATCH_SIZE);\n\nfor (let i = 0; i < allTickers.length; i += BATCH_SIZE) {\n  const batch = allTickers.slice(i, i + BATCH_SIZE);\n  const symbols = batch.join(',');\n  const batchNum = Math.floor(i / BATCH_SIZE) + 1;\n\n  // IMPORTANT: 1y range at 1d interval = ~252 bars\n  // The analysis engine requires 200 bars minimum for SMA200.\n  // The original 3mo range only returned ~63 bars, causing\n  // virtually every ticker to be silently dropped.\n  const url = `https://query1.finance.yahoo.com/v7/finance/spark?symbols=${symbols}&range=1y&interval=1d`;\n\n  console.log(`Fetching batch ${batchNum}/${totalBatches}: ${symbols}`);\n\n  try {\n    const response = await this.helpers.httpRequest({\n      method: 'GET',\n      url: url,\n      headers: {\n        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'\n      },\n      json: true\n    });\n\n    if (response.spark && response.spark.result) {\n      allTickerData.push(...response.spark.result);\n      console.log(`  ✓ Batch ${batchNum}: ${response.spark.result.length} tickers returned`);\n    } else {\n      console.log(`  ✗ Batch ${batchNum}: no data in response`);\n    }\n\n  } catch (error) {\n    console.log(`  ✗ Batch ${batchNum} error: ${error.message}`);\n  }\n\n  // Rate limiting — pause between batches to avoid Yahoo throttling\n  if (i + BATCH_SIZE < allTickers.length) await delay(500);\n}\n\n// ── SANITY CHECK ─────────────────────────────────────────────\nconst returnedSymbols = allTickerData.map(t => t.symbol);\nconst spyPresent = returnedSymbols.includes('SPY');\n\nconsole.log(`✓ Fetched ${allTickerData.length} tickers total`);\nconsole.log(`  SPY present in results: ${spyPresent}`);\n\nif (!spyPresent) {\n  console.log('WARNING: SPY was not returned by Yahoo — regime filter will be skipped in engine');\n}\n\n// ── OUTPUT ───────────────────────────────────────────────────\nreturn [{\n  json: {\n    spark: {\n      result: allTickerData\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1280,
+        -96
+      ],
+      "id": "69390343-c7f7-472f-b6f7-0ff6218c1412",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -1280,
+        464
+      ],
+      "id": "5b6fba81-5c8a-4598-8b6c-37389fee4e64",
+      "name": "Wait",
+      "webhookId": "b6554130-99b6-4051-aeda-c6718718ace4"
+    },
+    {
+      "parameters": {
+        "batchSize": 900,
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "4f88b24d-a7cb-4b1d-ba4c-4806d069f015",
+      "name": "Split Into Batches 1000",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -1472,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://query1.finance.yahoo.com/v7/finance/spark?symbols={{ $json.symbols }}&range=3mo&interval=1d",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "c135f6de-ca1d-4bb1-9ecb-be28b46d2134",
+      "name": "Fetch Yahoo Spark",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -784,
+        224
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Yahoo Spark batch request\nconst items = $input.all();\nconst symbols = items.map(i => i.json.ticker).join(',');\n\nconsole.log(`Batch: ${items.length} tickers`);\n\n// Store original data for merging\nconst originalData = {};\nitems.forEach(item => {\n  originalData[item.json.ticker] = {\n    liquidity_score: item.json.liquidity_score,\n    price_action_score: item.json.price_action_score\n  };\n});\n\nreturn [{\n  json: {\n    symbols,\n    originalData,\n    batchSize: items.length\n  }\n}];"
+      },
+      "id": "f505d203-083d-47ba-8dbc-59267c59a546",
+      "name": "Prepare Batch Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1008,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 20,
+        "options": {
+          "reset": true
+        }
+      },
+      "id": "fb30e0fd-85c5-4f9a-b724-233c1c73f80e",
+      "name": "Split Into Batches (20)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -1232,
+        208
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Screened Tickers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Screened Tickers": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Technical Analysis Engine": {
+      "main": [
+        [
+          {
+            "node": "Write to scan_candidates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Write to scan_candidates": {
+      "main": [
+        [
+          {
+            "node": "Wait1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait1": {
+      "main": [
+        []
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Technical Analysis Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Split Into Batches 1000",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Into Batches 1000": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Split Into Batches (20)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Batch Request": {
+      "main": [
+        [
+          {
+            "node": "Fetch Yahoo Spark",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Into Batches (20)": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Batch Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false,
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": 3600
+  },
+  "versionId": "5958bc5a-7cd8-4140-be94-fe7bd3a9df2b",
+  "meta": {
+    "instanceId": "0551f4b421e902112793c0d8ae6180dfae150e19f788470a55cf48264ec1438c"
+  },
+  "id": "Zqq_Vq2ARWUqt7b72-uNw",
+  "tags": []
+}
