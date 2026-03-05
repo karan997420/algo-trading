@@ -1,0 +1,596 @@
+# Comprehensive System Review — N8N Algo Trading (Updated Files)
+**Date:** 2026-03-05 | **Files read:** All 6 updated workflows (fresh read)
+
+---
+
+## What Changed Since Previous Version
+| File | Change |
+|------|--------|
+| WF2 `02_Universe_Builder_FIXED.json` | Now writes to `at_ticker_universe` ✅ |
+| WF3 `03_Pre_Screening_Polygon_Grouped_Advanced.json` | Now reads `at_ticker_universe`, writes `at_screened_tickers` ✅ |
+| WF4/WF5/WF6 | No structural changes from previous version |
+
+---
+
+## Summary Table
+
+| Sev | Count | Sample Issues |
+|-----|-------|---------------|
+| 🔴 CRITICAL | 7 | SPY failure kills pipeline, double regime, API keys exposed, hardcoded filter_reasons bug |
+| 🟠 HIGH | 8 | MACD O(n²), table name risk, stale data fallback, WF2 merge ordering |
+| 🟡 MEDIUM | 7 | R:R tautology, sector column missing, news double-counting, price target SHORT bias |
+| 🟢 LOW | 4 | Holiday handling, dead code, WF1 MACD, insider weight |
+
+**Verdict: NOT production-ready for real money.** Fix all CRITICAL issues before live trading.
+
+---
+
+## A. Logic Defects
+
+---
+
+### A1 — WF4 SPY failure silently kills entire day
+**Severity: 🔴 CRITICAL | Location: WF4, `Technical Analysis Engine`, SPY check**
+
+```javascript
+const spyData = sparkResults.find(t => t.symbol === 'SPY');
+if (!spyData || !spyData.response || spyData.response.length === 0) {
+  console.log('ERROR: SPY data not found in results.');
+  return []; // ← Whole day produces ZERO candidates. Silent failure.
+}
+```
+If Yahoo Finance fails to return SPY (timeout, rate limit, or structure change), WF4 outputs `[]`. WF5 processes 0 candidates. WF6 finds 0 signals with `sentiment_score IS NULL` and throws an error. **The entire trading day fails silently with no alert.**
+
+**Fix:** Proceed with `NEUTRAL` regime instead of returning `[]`:
+```javascript
+if (!spyData || ...) {
+  marketRegime = 'NEUTRAL';
+  console.warn('WARNING: SPY unavailable — proceeding with NEUTRAL regime');
+  // Do NOT return [] — continue processing all tickers
+}
+```
+
+---
+
+### A2 — WF4+WF5 double-apply the same bear market penalty
+**Severity: 🔴 CRITICAL | Location: WF4 `Technical Analysis Engine` + WF5 `Deep Analysis Engine`**
+
+WF4 applies: `totalScore = Math.round(longScore * buyRegimeModifier)` (0.87–1.0 in bear market)
+
+WF5 fetches SPY independently and applies again: `adjustedDeepScore -= REGIME_BUY_PENALTY` (–10 pts)
+
+**Same market condition penalises BUY signals twice** on the same day, eliminating far more BUYs than intended. The double penalty also means SPY is fetched **three times daily** across WF4, WF5, and WF6 market regime checks — wasted API calls.
+
+**Fix:** Remove `buyRegimeModifier` from WF4 `totalScore` computation. Apply regime adjustment only in WF5 where the full OHLCV context is available.
+
+---
+
+### A3 — WF6 news scoring: Tier 1 and Tier 2 both fire on the same article
+**Severity: 🟠 HIGH | Location: WF6, `Score Sentiment & Build Output`, `scoreText()`**
+
+```javascript
+function scoreText(text) {
+  let score = 0;
+  for (const { re, score: s } of POSITIVE_EVENTS) { if (re.test(text)) { score += s; break; } }
+  for (const { re, score: s } of NEGATIVE_EVENTS) { if (re.test(text)) { score += s; break; } }
+  // Tier 2 ALWAYS runs — no check if Tier 1 already matched
+  const words = text.toLowerCase().split(/\W+/);
+  for (const w of words) {
+    if (POSITIVE_WORDS.has(w)) score += 0.2;  // double-counts with Tier 1
+    if (NEGATIVE_WORDS.has(w)) score -= 0.2;
+  }
+  return Math.max(-1, Math.min(1, score));
+}
+```
+A headline like `"AAPL beats earnings estimates, record profit"` gets Tier 1 (+0.9) AND Tier 2 word matches (`beat` +0.2, `record` +0.2, `profit` +0.2). The clamp prevents scores > 1.0, but borderline articles get disproportionately amplified.
+
+**Fix:** Add `tier1Hit` flag and skip Tier 2 if Tier 1 matched:
+```javascript
+let tier1Hit = false;
+for (const { re, score: s } of POSITIVE_EVENTS) { if (re.test(text)) { score += s; tier1Hit = true; break; } }
+for (const { re, score: s } of NEGATIVE_EVENTS) { if (re.test(text)) { score += s; tier1Hit = true; break; } }
+if (!tier1Hit) { /* run Tier 2 word scan */ }
+```
+
+---
+
+### A4 — WF6 price target score not inverted for SHORT signals
+**Severity: 🟡 MEDIUM | Location: WF6, `Score Sentiment & Build Output`, Step 3**
+
+```javascript
+if      (priceTargetRatio >= 1.25) priceTargetScore = 85;  // analysts see big upside
+// ...
+// Used identically for BUY and SHORT (no inversion)
+```
+For a SHORT signal where `priceTargetRatio = 1.30` (analysts target 30% above current price), `priceTargetScore = 85`. This adds `85 × 0.20 = 17` to the sentiment score — pushing it bullish — which directly contradicts the short thesis.
+
+**Fix:**
+```javascript
+const adjustedPtScore = signalType === 'SHORT' ? 100 - priceTargetScore : priceTargetScore;
+```
+
+---
+
+### A5 — WF4 MACD uses O(n²) recalculation
+**Severity: 🟠 HIGH | Location: WF4, `Technical Analysis Engine`, `calculateMACD()`**
+
+```javascript
+function calculateMACD(prices) {
+  const macdSeries = [];
+  for (let i = 26; i <= prices.length; i++) {
+    const slice = prices.slice(0, i);
+    const e12 = calculateEMA(slice, 12);  // Recalculates from bar 0 every i
+    const e26 = calculateEMA(slice, 26);  // Same — O(n) inside O(n) loop = O(n²)
+    macdSeries.push(e12 - e26);
+  }
+}
+```
+For 252 bars × 2,600 tickers = ~143 million EMA operations. This is the primary cause of WF4 exceeding its 6-minute estimate. 
+
+**Fix:** Build EMA incrementally:
+```javascript
+function calculateMACD(prices) {
+  if (prices.length < 35) return null;
+  const k12 = 2/13, k26 = 2/27;
+  let ema12 = prices.slice(0,12).reduce((a,b)=>a+b,0)/12;
+  let ema26 = prices.slice(0,26).reduce((a,b)=>a+b,0)/26;
+  const macdSeries = [];
+  for (let i = 26; i < prices.length; i++) {
+    ema12 = prices[i]*k12 + ema12*(1-k12);
+    ema26 = prices[i]*k26 + ema26*(1-k26);
+    macdSeries.push(ema12 - ema26);
+  }
+  if (macdSeries.length < 9) return null;
+  const k9 = 2/10;
+  let sig = macdSeries.slice(0,9).reduce((a,b)=>a+b,0)/9;
+  for (let i = 9; i < macdSeries.length; i++) sig = macdSeries[i]*k9 + sig*(1-k9);
+  return { macd: macdSeries[macdSeries.length-1], signal: sig, histogram: macdSeries[macdSeries.length-1]-sig };
+}
+```
+
+---
+
+### A6 — WF5 stop-loss picks TIGHTER stop (comment contradicts code)
+**Severity: 🟡 MEDIUM | Location: WF5, `Deep Analysis Engine`, `calculateLevels()`**
+
+```javascript
+// BUY stop logic:
+const atrStop    = entry - (atrMult * atr);   // e.g. $90 (wider, 10% below)
+const structStop = supportLevel * 0.99;        // e.g. $94.05 (tighter, 5.95% below)
+
+// OLD comment said Math.min (lower = wider). New comment says: 
+// "use structural stop if support is ABOVE the ATR stop"
+stopLoss = structStop > atrStop ? structStop : atrStop;
+// When structStop ($94.05) > atrStop ($90) → picks structStop = TIGHTER stop
+```
+The code comment says this was changed ON PURPOSE from `Math.min` (which picked the wider ATR stop) to the current logic "because distant supports were pulling stops 15-20% below entry". This is a valid design choice — but the 12% `MAX_STOP_PCT` filter will still protect against runaway stops. The issue is: **the code is self-consistent but the comments across the file are contradictory** — the `// KEY FIXES` header still mentions `Math.min` as a fix, while the function comment now says the opposite.
+
+**Fix:** Clean up contradictory comments. Document clearly: "BUY stop = CLOSER of ATR stop vs structural support (tighter, with 12% max cap as backstop)".
+
+---
+
+### A7 — WF5 R:R filter is a tautology (always passes)
+**Severity: 🟡 MEDIUM | Location: WF5, `Deep Analysis Engine`, Filter 1**
+
+```javascript
+tp1 = entry + (risk * MIN_RR);  // TP1 defined as exactly 1.8× risk
+const rr = Math.abs(tp1 - entry) / Math.abs(entry - stopLoss); // = 1.8 always
+if (levels.rr < MIN_RR) { continue; } // Can never fire (rr is always MIN_RR)
+```
+Since TP1 is constructed to equal exactly `MIN_RR × risk`, R:R is always 1.8. The filter only catches `risk <= 0` degenerate cases, which are already caught by the `if (!levels)` null check above. The code itself documents this: `"This filter is now a math integrity check, not a quality gate."` — fine, but it's misleading for readers.
+
+**No fix required** — just clean up the comment to state explicitly it's a no-op guard.
+
+---
+
+## B. Data Integrity Issues
+
+---
+
+### B1 — WF3 filter_reasons always written as empty array (data loss)
+**Severity: 🔴 CRITICAL | Location: WF3, `Write to Database1` node, SQL**
+
+The JavaScript code calculates `filterReasons` correctly. But the SQL INSERT hard-codes:
+```sql
+VALUES ($1, NOW(), $2, $3, $4, $5, $6, $7, ARRAY[]::TEXT[])
+--                                          ^^^^^^^^^^^^^^^^^^^
+--                                          Always empty! Ignores computed filterReasons
+```
+The `ON CONFLICT DO UPDATE` also sets `filter_reasons = ARRAY[]::TEXT[]`. The computed rejection reasons (price_too_low, low_volume, etc.) are **never stored**. The `passes_filters = false` rows exist in the DB but you can never query WHY a ticker failed.
+
+**Fix:** Pass `filterReasons` as parameter `$8`:
+```sql
+VALUES ($1, NOW(), $2, $3, $4, $5, $6, $7, $8::TEXT[])
+```
+Add `={{ JSON.stringify($json.filter_reasons) }}` as the 8th parameter in `queryReplacement`.
+
+---
+
+### B2 — UNIQUE constraint on expression index may not exist (duplicate risk)
+**Severity: 🔴 CRITICAL | Location: WF3/WF4/WF5 DB write nodes**
+
+All three workflows use `ON CONFLICT` on expression-based unique indexes:
+- WF3: `ON CONFLICT (ticker, (screened_at::DATE))`
+- WF4: `ON CONFLICT (ticker, (scanned_at::DATE))`
+- WF5: `ON CONFLICT (ticker, ((analyzed_at AT TIME ZONE 'UTC')::DATE))`
+
+If these functional indexes don't exist in PostgreSQL, the `ON CONFLICT` silently becomes a plain `INSERT`, creating duplicates on every re-run. WF6 queries `WHERE sentiment_score IS NULL` — duplicates would cause the same ticker to be processed twice by WF6.
+
+**Fix — verify all three exist:**
+```sql
+CREATE UNIQUE INDEX IF NOT EXISTS ux_screened_ticker_date 
+  ON at_screened_tickers (ticker, (screened_at::DATE));
+CREATE UNIQUE INDEX IF NOT EXISTS ux_scan_candidate_date 
+  ON at_scan_candidates (ticker, (scanned_at::DATE));
+CREATE UNIQUE INDEX IF NOT EXISTS ux_final_signal_date 
+  ON at_final_signals (ticker, ((analyzed_at AT TIME ZONE 'UTC')::DATE));
+```
+
+---
+
+### B3 — WF3 `avg_volume` is single-day volume, misleadingly named
+**Severity: 🟡 MEDIUM | Location: WF3, `Match & Score All Tickers` → DB write**
+
+```javascript
+avg_volume: Math.round(volume), // this is TODAY's single bar volume from Polygon
+```
+The field is named `avg_volume` in the DB but stores a single day's volume. WF4 reads `liquidity_score` and `price_action_score` (not `avg_volume`), so this doesn't affect WF4's calculations — but any audit query like `SELECT avg_volume FROM at_screened_tickers` returns misleading data. The field should be named `daily_volume` or the code should compute a rolling 20-day average.
+
+---
+
+### B4 — WF2 merge assumes fixed item order from parallel branches
+**Severity: 🟠 HIGH | Location: WF2, `Parse & Combine All` node**
+
+```javascript
+// NASDAQ, NYSE, AMEX assumed to arrive in order 0,1,2
+for (let i = 0; i < 3; i++) {
+  const exchange = i === 0 ? 'NASDAQ' : i === 1 ? 'NYSE' : 'AMEX';
+```
+n8n fires all 5 branches in parallel. In `executionOrder: v1`, the order items arrive at `Parse & Combine All` depends on API response times. If NYSE responds before NASDAQ, `items[0]` = NYSE data gets labeled "NASDAQ". Exchange labels become wrong, corrupting the `at_ticker_universe` exchange column.
+
+**Fix:** Tag each HTTP response with the exchange before merging. The simplest approach: use three separate merge paths (one per exchange) with a "Set" node that adds `exchange: 'NASDAQ'` before the combined node.
+
+---
+
+### B5 — WF5 makes a second Yahoo API call per ticker for earnings (doubles load)
+**Severity: 🟠 HIGH | Location: WF5, `Deep Analysis Engine`, earnings check**
+
+```javascript
+// Second separate HTTP call per ticker — doubles Yahoo API requests
+const earningsResp = await this.helpers.httpRequest({
+  url: `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?range=3mo&interval=1d&events=earnings`
+});
+```
+300 tickers × 2 calls = 600 Yahoo Finance requests in ~10 minutes. Yahoo aggressively rate-limits at higher volumes.
+
+**Fix:** Add `&events=earnings` to the primary OHLCV fetch URL. Yahoo returns both OHLCV and earnings events in a single response:
+```javascript
+url: `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?range=90d&interval=1d&events=earnings`
+```
+
+---
+
+## C. Error Handling Gaps
+
+---
+
+### C1 — No error alerting anywhere in the system
+**Severity: 🔴 CRITICAL | Location: All 6 workflows (systemic gap)**
+
+Every workflow failure is silent:
+- `continueOnFail: true` on all PostgreSQL nodes in WF3, WF5, WF6
+- `onError: continueErrorOutput` on WF4/WF5 engine nodes
+- WF6 `Validate Signals Exist` throws but nobody catches it externally
+
+There is **no email, Slack, or Telegram alert** when any workflow fails. For real-money trading, you will not know the system failed until you notice there are no signals.
+
+**Fix:** In n8n Settings → Error Workflow, create `00_Error_Handler` that sends an alert (email node or HTTP request to Telegram/Slack) with the failed workflow name, error message, and timestamp.
+
+---
+
+### C2 — WF3 failure causes WF4 to silently process yesterday's data
+**Severity: 🔴 CRITICAL | Location: WF3→WF4 data handoff**
+
+WF3's closing `throw new Error('No tickers were processed')` correctly detects Polygon failures. However:
+- WF3 exits with error — **no new rows for today**
+- WF4 queries `WHERE screened_at::DATE = CURRENT_DATE` — returns **0 rows**
+- WF4 receives 0 tickers, `Code in JavaScript` fetches ["SPY"] only
+- WF4's `Technical Analysis Engine` processes 0 tickers, outputs `[]`
+- **WF5 processes 0 candidates, produces no signals for the day**
+
+Unlike WF4, WF4 does NOT check "did I get 0 rows from the DB because WF3 failed, or because the market is closed?" — both look identical.
+
+**Fix:** Add a guard at the start of WF4:
+```javascript
+if (items.length < 50) {  // < 50 screened tickers is anomalous
+  throw new Error(`WF4: Only ${items.length} screened tickers — WF3 may have failed. Aborting.`);
+}
+```
+
+---
+
+### C3 — WF4 `Write to scan_candidates` has NO `continueOnFail` — a DB error loses all data
+**Severity: 🟠 HIGH | Location: WF4, `Write to scan_candidates` node**
+
+The node has no `continueOnFail: true`. If PostgreSQL rejects even one row (e.g., constraint violation, type mismatch), n8n stops processing and **all subsequent rows are lost**. With 300 candidates, one bad row kills the insert of the remaining 299.
+
+**Fix:** Set `continueOnFail: true` on the write node, OR pre-validate the data in a Code node before the DB write, OR switch to `batchSize=1` with error output.
+
+---
+
+### C4 — WF6 throws hard error if WF5 hasn't run yet
+**Severity: 🟡 MEDIUM | Location: WF6, `Validate Signals Exist` node**
+
+```javascript
+if (!signals || signals.length === 0) {
+  throw new Error('WF6: No signals found...');
+}
+```
+If triggered before WF5 finishes (scheduling race condition), WF6 simply errors out and stops. The error output goes nowhere.
+
+**Fix:** Add a retry mechanism: wait 5 minutes and re-query before throwing. Or enforce schedule timing so WF6 runs 30+ minutes after WF5's scheduled start.
+
+---
+
+## D. Performance Issues
+
+---
+
+### D1 — WF4 `detectMACrossover` recalculates EMA from scratch in a loop
+**Severity: 🟠 HIGH | Location: WF4, `Technical Analysis Engine`, `detectMACrossover()`**
+
+```javascript
+for (let i = prices.length - lookback; i <= prices.length; i++) {
+  const slice = prices.slice(0, i);
+  const fast = calculateEMA(slice, fastPeriod);  // O(n) recalc every iteration
+  const slow = calculateSMA(slice, slowPeriod);  // O(n) recalc every iteration
+}
+```
+5 iterations × O(252) per ticker × 2,600 tickers = ~3.2M extra operations on top of the MACD O(n²) issue. Combined, WF4 likely runs 12-15 minutes in practice, not 6.
+
+---
+
+### D2 — WF5 Loop architecture processes 100 tickers per batch but writes individually
+**Severity: 🟡 MEDIUM | Location: WF5, `Loop Over Items` → `Write to Final Signals`**
+
+The `Loop Over Items` (SplitInBatches, batchSize=100) sends batches of 100 to `Deep Analysis Engine`, but the engine itself processes each ticker sequentially inside a single Code node. The `Wait (1 second)` between each batch adds 100 seconds of pure wait time for 300 tickers across 3 batches — but inside each batch, the 400ms delay between Yahoo calls already handles rate limiting. The extra 1-second Wait between batches is redundant overhead.
+
+---
+
+### D3 — WF3 date calculation runs after `Fetch Our Universe` (sequential when could be parallel)
+**Severity: 🟢 LOW | Location: WF3, flow design**
+
+`Prepare Date (Skip Weekends)` runs sequentially AFTER `Fetch Our Universe`. These two operations are completely independent and could run in parallel (saving ~1-2 seconds). Minor for a 10-second workflow, negligible impact.
+
+---
+
+## E. Trading Logic Flaws
+
+---
+
+### E1 — WF4 generates `mean_reversion` setups that WF5 always discards (wasted work)
+**Severity: 🟠 HIGH | Location: WF4 classify → WF5 setup pre-filter**
+
+WF4 classifies `mean_reversion` when `rsi < 35 && trendScore > 50`. WF5's `MOMENTUM_COMPATIBLE_SETUPS` list does NOT include `mean_reversion`:
+```javascript
+const MOMENTUM_COMPATIBLE_SETUPS = [
+  'momentum_continuation', 'momentum_breakout', 'breakout', 'golden_cross',
+  'death_cross', 'support_breakdown', 'breakdown', 'directional_long', 'directional_short'
+];
+// 'mean_reversion' is absent → always filtered in WF5
+```
+WF4 fetches Yahoo Spark data, scores, and writes these to `at_scan_candidates` — all wasted. Estimated 10-15% of BUY classifications are `mean_reversion` = 30-45 tickers processed and written to DB for nothing.
+
+**Fix:** Add to WF4's BUY elite filter before writing:
+```javascript
+if (setup === 'mean_reversion') { stats.filtered_setup_compat++; continue; }
+```
+
+---
+
+### E2 — WF4 score weights don't match documented weights
+**Severity: 🟡 MEDIUM | Location: WF4, directional score formula**
+
+System docs state: `35% trend + 35% momentum + 15% volume + 15% pattern`
+
+Actual code:
+```javascript
+let longScore = Math.round(
+  (trendScore          * 0.35) +  // 35% ✓
+  (momentumScore       * 0.30) +  // 30% ✗ (docs say 35%)
+  (volumeScore         * 0.10) +  // 10% ✗ (docs say 15%)
+  (bullishPatternScore * 0.15) +  // 15% ✓
+  (relativeStrength !== null && relativeStrength > 0 ? 10 : 0)  // flat 10pt bonus
+);
+```
+Explicit weights = 90%. The 10-point flat `relativeStrength` bonus is not a percentage weight — it's a raw addition that gives RS-positive stocks up to 10 extra points, not 10% of their score. The documentation is misleading for anyone trying to understand or backtest the scoring model.
+
+---
+
+### E3 — WF6 `confidence_tier` stored in JSONB `metadata`, not a dedicated column
+**Severity: 🟡 MEDIUM | Location: WF6, `Update DB - Core Fields`**
+
+```sql
+metadata = COALESCE(metadata, '{}') || $12::jsonb  -- contains { confidence_tier: 'HIGH' }
+```
+WF6's own summary query reads it back as:
+```sql
+COUNT(*) FILTER (WHERE (metadata->>'confidence_tier') = 'HIGH')
+```
+If a UI or downstream query wants to filter `WHERE confidence_tier = 'HIGH'`, it requires a JSONB extraction expression — no simple B-tree index can help. As the table grows (months of data), this will cause full table scans.
+
+**Fix:** Add `confidence_tier TEXT` as a real column. Update in the same SQL statement.
+
+---
+
+### E4 — WF5 sector data still 'Unknown' — sector caps are effectively global caps
+**Severity: 🟠 HIGH | Location: WF5, sector cap logic**
+
+WF5 explicitly documents:
+```
+⚠️ NOTE: All sectors showing as Unknown — fix sector data upstream
+Sector caps temporarily raised (BUY:15, SHORT:10) until fixed.
+```
+Since all tickers land in `'Unknown'` bucket, the "sector cap" of 15 BUY / 10 SHORT is actually a **global cap** of 25 signals total. This is a hard output ceiling regardless of how many quality signals exist. If there are 40 strong BUY signals on a given day, only 15 can pass.
+
+**Why it's still broken:** WF3 reads `at_ticker_universe.sector` correctly via JOIN. But looking at WF4's `Fetch Screened Tickers` query: it reads from `at_screened_tickers` and does NOT include sector. WF5 then JOINs `at_scan_candidates` with `at_ticker_universe`. This JOIN should work now (WF2 FIXED writes to `at_ticker_universe`). So the sector should be populated IF `at_ticker_universe` was populated by running WF2. If WF2 hasn't been run against the production DB, all sectors are indeed NULL/Unknown.
+
+**Action:** Run WF2 against your production PostgreSQL. After WF2 completes, verify:
+```sql
+SELECT COUNT(*) FROM at_ticker_universe WHERE sector IS NOT NULL;
+```
+Once populated, sectors will flow through correctly and sector caps can be lowered back to 6 BUY / 5 SHORT per sector for proper diversification.
+
+---
+
+## F. Missing Features / Gaps
+
+---
+
+### F1 — No position sizing calculation
+**Severity: 🔴 CRITICAL | Location: Missing (WF5 output)**
+
+WF5 outputs `stop_loss_pct` per signal. The plain English summary says: `"⚠️ Risk no more than 1–2% of your total portfolio on this trade."` — but this is a static string. There is NO calculation of:
+- How many shares to buy
+- What dollar amount to risk
+- How the allocation changes based on stop distance
+
+For a retail user, this is the most important missing piece. Without it, they will either over-size or under-size every position. A 1% portfolio risk with a 5% stop = buying 20% of your portfolio in one stock. Most retail traders don't know how to calculate this.
+
+**Fix (add to WF5 output):**
+```javascript
+const PORTFOLIO_VALUE = 50000;  // make configurable per user
+const RISK_PCT = 0.01;          // 1% risk per trade
+const dollarRisk = PORTFOLIO_VALUE * RISK_PCT;
+const shareCount = Math.floor(dollarRisk / (levels.entry * levels.stopPct / 100));
+const positionValue = shareCount * levels.entry;
+```
+
+---
+
+### F2 — No Schedule Trigger on any workflow — all Manual
+**Severity: 🔴 CRITICAL | Location: All 6 workflows**
+
+All 6 workflows use `Manual Trigger`. For fully automated daily signal generation, you need Schedule Triggers plus dependencies. Without it, someone must manually click Run every trading day.
+
+**Suggested schedule (ET):**
+```
+WF3: 6:30 AM — Polygon data available (previous day close)
+WF4: 7:00 AM — After WF3 (~10sec)
+WF5: 7:10 AM — After WF4 (~6-10min)
+WF6: 7:30 AM — After WF5 (~15min)
+```
+
+---
+
+### F3 — No database query indexes documented or verified
+**Severity: 🟠 HIGH | Location: PostgreSQL tables**
+
+Daily critical queries with no guaranteed indexes:
+```sql
+WHERE screened_at::DATE = CURRENT_DATE    -- full table scan without index
+WHERE scanned_at::DATE = CURRENT_DATE     -- full table scan
+WHERE DATE(analyzed_at) = CURRENT_DATE AND sentiment_score IS NULL  -- full table scan
+```
+**Required indexes:**
+```sql
+CREATE INDEX IF NOT EXISTS idx_screened_tickers_date ON at_screened_tickers ((screened_at::DATE));
+CREATE INDEX IF NOT EXISTS idx_scan_candidates_date  ON at_scan_candidates  ((scanned_at::DATE));
+CREATE INDEX IF NOT EXISTS idx_final_signals_date    ON at_final_signals     ((analyzed_at::DATE));
+CREATE INDEX IF NOT EXISTS idx_final_no_sentiment    ON at_final_signals     ((analyzed_at::DATE)) WHERE sentiment_score IS NULL;
+```
+
+---
+
+## G. Production Readiness
+
+---
+
+### G1 — API keys hardcoded in workflow JSON files
+**Severity: 🔴 CRITICAL | Location: WF3 (Polygon), WF6 (Finnhub)**
+
+```
+WF3: apiKey=26FXU5afR9CCybZNv0ELBnzdB3GV8sUe  (Polygon.io — in URL)
+WF6: token=d6gcfm9r01qt4932ctt0d6gcfm9r01qt4932cttg  (Finnhub — in 4 node URLs)
+```
+These keys are visible in:
+1. n8n execution logs (API URLs are logged verbatim)
+2. Any export/backup of these workflow JSON files
+3. This codebase if pushed to any repository
+
+**Fix:** Migrate to n8n credential manager:
+1. Settings → Credentials → New → HTTP Header Auth
+2. Add `apiKey` as header value
+3. Reference in HTTP nodes via the credential picker (removes key from JSON entirely)
+
+---
+
+### G2 — No duplicate signal suppression across days
+**Severity: 🟡 MEDIUM | Location: WF5 → `at_final_signals`**
+
+If AAPL generates a BUY signal Monday and the position hasn't been closed by Friday, it generates new independent BUY signals Tuesday through Friday — each with slightly different entry/stop levels. The UI could show 5 separate AAPL BUY signals which a retail user might interpret as 5 separate opportunities.
+
+**Fix:** Add pre-insert check in WF5:
+```sql
+-- Skip if signal already generated within last 5 trading days
+WHERE NOT EXISTS (
+  SELECT 1 FROM at_final_signals
+  WHERE ticker = $1 AND signal_type = $2
+  AND analyzed_at >= CURRENT_DATE - INTERVAL '5 days'
+  AND sentiment_score IS NOT NULL
+)
+```
+
+---
+
+### G3 — WF4 has no execution timeout guard (could hang forever)
+**Severity: 🟡 MEDIUM | Location: WF4, `Code in JavaScript` batch fetcher**
+
+`executionTimeout: 3600` (1 hour) is set in WF4's settings — this is the right call. But if Yahoo returns malformed responses for some batches and the loop keeps retrying indefinitely (no max retry), the workflow could hang well beyond 6 minutes without signaling failure. The current code only logs errors and moves on, so a bad batch silently loses those tickers.
+
+---
+
+## Prioritised Fix List
+
+### Before First Live Trade (This Week)
+1. **G1** — Move Polygon + Finnhub keys to n8n credential manager
+2. **C1** — Create Error Workflow with email/Slack alert
+3. **A1** — Fix SPY failure → NEUTRAL regime instead of return `[]`
+4. **A2** — Remove double regime penalty (remove from WF4 OR WF5, not both)
+5. **B2** — Verify/create all UNIQUE expression indexes in PostgreSQL
+6. **B1** — Fix WF3 `filter_reasons` bug (always `ARRAY[]::TEXT[]`)
+7. **F2** — Add Schedule Triggers to WF3→WF6
+
+### Before Selling to Retail Users (Next 2 Weeks)
+8. **F1** — Add position sizing output to WF5
+9. **G2** — Add duplicate signal suppression
+10. **E4** — Run WF2 in production, verify sectors populate, lower sector caps to 6/5
+11. **A5** — Fix WF4 MACD O(n²) → incremental EMA
+12. **A3** — Fix WF6 news Tier 1+2 double-counting
+13. **A4** — Invert price target score for SHORT signals
+14. **F3** — Add database indexes
+15. **C2** — Add freshness guard at start of WF4 (check WF3 ran today)
+
+### Quality of Life (Month 1)
+16. **E1** — Filter `mean_reversion` in WF4 before writing to DB
+17. **B5** — Combine OHLCV + earnings into single Yahoo call
+18. **E3** — Add `confidence_tier` as dedicated column
+19. **B4** — Fix WF2 merge ordering assumption
+20. **A6** — Clean up contradictory stop-loss comments
+
+---
+
+## Cross-Workflow Data Flow Audit
+
+| Handoff | Table | Key Field | Status |
+|---------|-------|-----------|--------|
+| WF2 → WF3 | `at_ticker_universe` | `ticker, sector` | ✅ Fixed (was `ticker_universe`) |
+| WF3 → WF4 | `at_screened_tickers` | `ticker, passes_filters` | ✅ Table names now consistent |
+| WF4 → WF5 | `at_scan_candidates` | `ticker, technical_score, setup` | ✅ JOIN to `at_ticker_universe` works |
+| WF5 → WF6 | `at_final_signals` | `sentiment_score IS NULL` sentinel | ✅ Pattern correct |
+| WF5 score scale | N/A | SHORT score inverted: `100 - rawTechnicalScore` | ✅ Implemented correctly |
+| WF6 confidence | `at_final_signals` | `confidence_tier` in JSONB metadata | ⚠️ Should be dedicated column |
+| Regime double-apply | WF4+WF5 | Bear market penalty | ❌ Applied twice |
+| Sector data | `at_ticker_universe` | `sector` column | ⚠️ Needs WF2 to be run in prod |
+| API keys | WF3/WF6 node URLs | Polygon + Finnhub keys | ❌ Hardcoded |
+| Schedule | All workflows | Manual Trigger | ❌ Not automated |

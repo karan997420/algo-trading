@@ -3,146 +3,219 @@
   "nodes": [
     {
       "parameters": {},
-      "id": "manual-trigger",
+      "id": "1083125d-7301-4f8a-bb6b-23e2b1373f96",
       "name": "Manual Trigger",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
-      "position": [240, 400],
+      "position": [
+        -208,
+        384
+      ],
       "notes": "For testing. Replace with Schedule Trigger for production."
     },
     {
       "parameters": {
         "url": "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=10000&exchange=nasdaq",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            },
+            {
+              "name": "Referer",
+              "value": "https://www.nasdaq.com/market-activity/stocks/screener"
+            },
+            {
+              "name": "Origin",
+              "value": "https://www.nasdaq.com"
+            }
+          ]
+        },
         "options": {
-          "headers": {
-            "entries": [
-              {
-                "name": "User-Agent",
-                "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-              },
-              {
-                "name": "Accept",
-                "value": "application/json"
-              }
-            ]
-          }
+          "timeout": 120000
         }
       },
-      "id": "fetch-nasdaq",
+      "id": "cd1226c2-4842-472b-a123-fec3fd332bde",
       "name": "Fetch NASDAQ",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [440, 200],
+      "position": [
+        16,
+        0
+      ],
       "continueOnFail": true
     },
     {
       "parameters": {
         "url": "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=10000&exchange=nyse",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            },
+            {
+              "name": "Referer",
+              "value": "https://www.nasdaq.com/market-activity/stocks/screener"
+            },
+            {
+              "name": "Origin",
+              "value": "https://www.nasdaq.com"
+            }
+          ]
+        },
         "options": {
-          "headers": {
-            "entries": [
-              {
-                "name": "User-Agent",
-                "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-              },
-              {
-                "name": "Accept",
-                "value": "application/json"
-              }
-            ]
-          }
+          "timeout": 120000
         }
       },
-      "id": "fetch-nyse",
+      "id": "b260e435-81fd-4981-adfa-34f977f272d1",
       "name": "Fetch NYSE",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [440, 340],
+      "position": [
+        16,
+        192
+      ],
       "continueOnFail": true
     },
     {
       "parameters": {
         "url": "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=10000&exchange=amex",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            },
+            {
+              "name": "Referer",
+              "value": "\"https://www.nasdaq.com/market-activity/stocks/screener"
+            },
+            {
+              "name": "Origin",
+              "value": "https://www.nasdaq.com"
+            }
+          ]
+        },
         "options": {
-          "headers": {
-            "entries": [
-              {
-                "name": "User-Agent",
-                "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-              },
-              {
-                "name": "Accept",
-                "value": "application/json"
-              }
-            ]
-          }
+          "timeout": 120000
         }
       },
-      "id": "fetch-amex",
+      "id": "93555c05-30a7-48e3-9061-2aec54c5a6e3",
       "name": "Fetch AMEX",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [440, 480],
+      "position": [
+        16,
+        384
+      ],
       "continueOnFail": true
     },
     {
       "parameters": {
         "url": "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "TradingResearchBot/1.0 (mailto:karan997420@gmail.com)"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml"
+            },
+            {}
+          ]
+        },
         "options": {
-          "headers": {
-            "entries": [
-              {
-                "name": "User-Agent",
-                "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-              }
-            ]
-          }
+          "timeout": 30000
         }
       },
-      "id": "fetch-sp500",
+      "id": "3f893ae8-ac5b-44bc-bbdc-b5a4000b6446",
       "name": "Fetch S&P 500 Wiki",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [440, 620],
+      "position": [
+        16,
+        576
+      ],
       "continueOnFail": true
     },
     {
       "parameters": {
         "jsCode": "// Define comprehensive asset universe (ETFs, Indices, Commodities, Forex)\n\nconst assets = [];\n\n// === ETFS ===\nconst etfs = [\n  // Broad Market\n  { ticker: 'SPY', name: 'SPDR S&P 500 ETF', category: 'broad_market' },\n  { ticker: 'QQQ', name: 'Invesco QQQ', category: 'tech' },\n  { ticker: 'DIA', name: 'SPDR Dow Jones', category: 'broad_market' },\n  { ticker: 'IWM', name: 'iShares Russell 2000', category: 'small_cap' },\n  { ticker: 'VTI', name: 'Vanguard Total Market', category: 'broad_market' },\n  \n  // Sector\n  { ticker: 'XLK', name: 'Tech Select Sector', category: 'sector', sector: 'Technology' },\n  { ticker: 'XLF', name: 'Financial Select Sector', category: 'sector', sector: 'Financials' },\n  { ticker: 'XLE', name: 'Energy Select Sector', category: 'sector', sector: 'Energy' },\n  { ticker: 'XLV', name: 'Healthcare Select Sector', category: 'sector', sector: 'Healthcare' },\n  { ticker: 'XLI', name: 'Industrial Select Sector', category: 'sector', sector: 'Industrials' },\n  { ticker: 'XLP', name: 'Consumer Staples Sector', category: 'sector', sector: 'Consumer Staples' },\n  { ticker: 'XLY', name: 'Consumer Discretionary Sector', category: 'sector', sector: 'Consumer Discretionary' },\n  { ticker: 'XLU', name: 'Utilities Select Sector', category: 'sector', sector: 'Utilities' },\n  { ticker: 'XLRE', name: 'Real Estate Select Sector', category: 'sector', sector: 'Real Estate' },\n  { ticker: 'XLB', name: 'Materials Select Sector', category: 'sector', sector: 'Materials' },\n  \n  // Commodity ETFs\n  { ticker: 'GLD', name: 'SPDR Gold Shares', category: 'commodity_etf', sub_type: 'precious_metal' },\n  { ticker: 'SLV', name: 'iShares Silver Trust', category: 'commodity_etf', sub_type: 'precious_metal' },\n  { ticker: 'USO', name: 'US Oil Fund', category: 'commodity_etf', sub_type: 'energy' },\n  { ticker: 'UNG', name: 'US Natural Gas Fund', category: 'commodity_etf', sub_type: 'energy' },\n  \n  // International\n  { ticker: 'EFA', name: 'iShares MSCI EAFE', category: 'international' },\n  { ticker: 'EEM', name: 'iShares MSCI Emerging', category: 'international' },\n  { ticker: 'VWO', name: 'Vanguard Emerging Markets', category: 'international' },\n  { ticker: 'FXI', name: 'iShares China Large-Cap', category: 'international' }\n];\n\netfs.forEach(e => assets.push({\n  ticker: e.ticker,\n  name: e.name,\n  asset_class: 'etf',\n  sub_type: e.category,\n  sector: e.sector || null,\n  locale: 'us',\n  currency: 'USD',\n  exchange: 'Various'\n}));\n\n// === INDICES ===\nconst indices = [\n  { ticker: '^GSPC', name: 'S&P 500 Index', sub: 'benchmark' },\n  { ticker: '^DJI', name: 'Dow Jones Industrial Average', sub: 'benchmark' },\n  { ticker: '^IXIC', name: 'NASDAQ Composite', sub: 'benchmark' },\n  { ticker: '^RUT', name: 'Russell 2000', sub: 'small_cap' },\n  { ticker: '^VIX', name: 'CBOE Volatility Index', sub: 'volatility' },\n  { ticker: '^FTSE', name: 'FTSE 100', sub: 'international' },\n  { ticker: '^N225', name: 'Nikkei 225', sub: 'international' }\n];\n\nindices.forEach(i => assets.push({\n  ticker: i.ticker,\n  name: i.name,\n  asset_class: 'index',\n  sub_type: i.sub,\n  locale: 'us',\n  currency: 'USD'\n}));\n\n// === COMMODITIES ===\nconst commodities = [\n  // Energy\n  { ticker: 'CL=F', name: 'Crude Oil WTI Futures', sub: 'energy' },\n  { ticker: 'BZ=F', name: 'Brent Crude Futures', sub: 'energy' },\n  { ticker: 'NG=F', name: 'Natural Gas Futures', sub: 'energy' },\n  { ticker: 'RB=F', name: 'Gasoline Futures', sub: 'energy' },\n  \n  // Metals\n  { ticker: 'GC=F', name: 'Gold Futures', sub: 'precious_metal' },\n  { ticker: 'SI=F', name: 'Silver Futures', sub: 'precious_metal' },\n  { ticker: 'HG=F', name: 'Copper Futures', sub: 'industrial_metal' },\n  { ticker: 'PL=F', name: 'Platinum Futures', sub: 'precious_metal' },\n  \n  // Agriculture\n  { ticker: 'ZC=F', name: 'Corn Futures', sub: 'grain' },\n  { ticker: 'ZW=F', name: 'Wheat Futures', sub: 'grain' },\n  { ticker: 'ZS=F', name: 'Soybean Futures', sub: 'grain' },\n  { ticker: 'KC=F', name: 'Coffee Futures', sub: 'soft' },\n  { ticker: 'SB=F', name: 'Sugar Futures', sub: 'soft' },\n  { ticker: 'CC=F', name: 'Cocoa Futures', sub: 'soft' }\n];\n\ncommodities.forEach(c => assets.push({\n  ticker: c.ticker,\n  name: c.name,\n  asset_class: 'commodity',\n  sub_type: c.sub,\n  locale: 'us',\n  currency: 'USD'\n}));\n\n// === FOREX ===\nconst forex = [\n  // Majors\n  { ticker: 'EURUSD=X', name: 'EUR/USD', sub: 'major_pair' },\n  { ticker: 'GBPUSD=X', name: 'GBP/USD', sub: 'major_pair' },\n  { ticker: 'USDJPY=X', name: 'USD/JPY', sub: 'major_pair' },\n  { ticker: 'USDCHF=X', name: 'USD/CHF', sub: 'major_pair' },\n  { ticker: 'AUDUSD=X', name: 'AUD/USD', sub: 'major_pair' },\n  { ticker: 'USDCAD=X', name: 'USD/CAD', sub: 'major_pair' },\n  { ticker: 'NZDUSD=X', name: 'NZD/USD', sub: 'major_pair' },\n  \n  // Crosses\n  { ticker: 'EURGBP=X', name: 'EUR/GBP', sub: 'cross_pair' },\n  { ticker: 'EURJPY=X', name: 'EUR/JPY', sub: 'cross_pair' },\n  { ticker: 'GBPJPY=X', name: 'GBP/JPY', sub: 'cross_pair' },\n  \n  // Emerging\n  { ticker: 'USDCNY=X', name: 'USD/CNY', sub: 'emerging_pair' },\n  { ticker: 'USDINR=X', name: 'USD/INR', sub: 'emerging_pair' },\n  { ticker: 'USDMXN=X', name: 'USD/MXN', sub: 'emerging_pair' }\n];\n\nforex.forEach(f => assets.push({\n  ticker: f.ticker,\n  name: f.name,\n  asset_class: 'forex',\n  sub_type: f.sub,\n  locale: 'us',\n  currency: 'USD'\n}));\n\nreturn assets.map(a => ({ json: a }));"
       },
-      "id": "define-static",
+      "id": "c1eb5d5f-35a3-4197-a6a1-3ff1f19fa774",
       "name": "Define Static Assets",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [440, 760]
+      "position": [
+        16,
+        768
+      ]
     },
     {
       "parameters": {
-        "jsCode": "// Parse and combine all data sources\nconst items = $input.all();\nconst allAssets = [];\nconst sp500Set = new Set();\n\n// === PROCESS NASDAQ/NYSE/AMEX (items 0-2) ===\nfor (let i = 0; i < 3; i++) {\n  const item = items[i];\n  if (!item || !item.json || item.json.error) {\n    console.log(`Exchange ${i} failed or has error`);\n    continue;\n  }\n  \n  const data = item.json;\n  if (!data.data || !data.data.rows) {\n    console.log(`No data.rows in exchange ${i}`);\n    continue;\n  }\n  \n  const exchange = i === 0 ? 'NASDAQ' : i === 1 ? 'NYSE' : 'AMEX';\n  \n  data.data.rows.forEach(row => {\n    if (!row.symbol) return;\n    \n    allAssets.push({\n      ticker: row.symbol.trim(),\n      name: row.name || 'Unknown',\n      asset_class: 'stock',\n      sub_type: null,\n      locale: 'us',\n      currency: 'USD',\n      exchange: exchange,\n      sector: row.sector || null,\n      market_cap: row.marketCap ? parseInt(row.marketCap.replace(/[^0-9]/g, '')) : null,\n      sp500_member: false,\n      active: true\n    });\n  });\n}\n\nconsole.log(`Fetched ${allAssets.length} stocks from exchanges`);\n\n// === PROCESS S&P 500 WIKIPEDIA (item 3) ===\nif (items[3] && items[3].json && !items[3].json.error) {\n  const html = items[3].json;\n  const htmlStr = typeof html === 'string' ? html : JSON.stringify(html);\n  \n  // More robust regex - matches table rows with ticker symbols\n  // Looks for <td>SYMBOL</td> patterns in the constituents table\n  const tickerPattern = /<td>\\s*<a[^>]*>([A-Z\\.]{1,5})<\\/a>\\s*<\\/td>/g;\n  let match;\n  \n  while ((match = tickerPattern.exec(htmlStr)) !== null) {\n    const ticker = match[1];\n    if (ticker && ticker.length <= 5 && /^[A-Z\\.]+$/.test(ticker)) {\n      sp500Set.add(ticker);\n    }\n  }\n  \n  console.log(`Found ${sp500Set.size} S&P 500 tickers from Wikipedia`);\n  \n  // Mark S&P 500 members in our stock list\n  allAssets.forEach(asset => {\n    if (asset.asset_class === 'stock' && sp500Set.has(asset.ticker)) {\n      asset.sp500_member = true;\n    }\n  });\n}\n\n// === PROCESS STATIC ASSETS (items 4+) ===\nfor (let i = 4; i < items.length; i++) {\n  if (items[i] && items[i].json && !items[i].json.error) {\n    allAssets.push(items[i].json);\n  }\n}\n\nconsole.log(`Total assets before dedup: ${allAssets.length}`);\n\n// === DEDUPLICATE ===\nconst seen = new Set();\nconst uniqueAssets = allAssets.filter(asset => {\n  if (!asset.ticker) return false;\n  if (seen.has(asset.ticker)) return false;\n  seen.add(asset.ticker);\n  return true;\n});\n\nconsole.log(`Total unique assets: ${uniqueAssets.length}`);\nconsole.log(`S&P 500 members: ${uniqueAssets.filter(a => a.sp500_member).length}`);\n\nreturn uniqueAssets.map(asset => ({ json: asset }));"
+        "jsCode": "// Parse and combine all data sources\nconst items = $input.all();\nconst allAssets = [];\nconst sp500Set = new Set();\n\n// === PROCESS NASDAQ/NYSE/AMEX (items 0-2) ===\nfor (let i = 0; i < 3; i++) {\n  const item = items[i];\n  if (!item || !item.json || item.json.error) {\n    console.log(`Exchange ${i} failed or has error`);\n    continue;\n  }\n  \n  const data = item.json;\n  \n  // FIX: The correct path is data.table.rows, not data.data.rows\n  if (!data.data || !data.data.table || !data.data.table.rows) {\n    console.log(`No data.table.rows in exchange ${i}`);\n    continue;\n  }\n  \n  const exchange = i === 0 ? 'NASDAQ' : i === 1 ? 'NYSE' : 'AMEX';\n  const rows = data.data.table.rows;\n  \n  console.log(`Processing ${exchange}: ${rows.length} tickers`);\n  \n  rows.forEach(row => {\n    if (!row.symbol) return;\n    \n    allAssets.push({\n      ticker: row.symbol.trim(),\n      name: row.name || 'Unknown',\n      asset_class: 'stock',\n      sub_type: null,\n      locale: 'us',\n      currency: 'USD',\n      exchange: exchange,\n      sector: row.sector || null,\n      market_cap: row.marketCap ? parseInt(row.marketCap.replace(/[^0-9]/g, '')) : null,\n      sp500_member: false,\n      active: true\n    });\n  });\n}\n\nconsole.log(`Fetched ${allAssets.length} stocks from exchanges`);\n\n// === PROCESS S&P 500 WIKIPEDIA (item 3) ===\nif (items[3] && items[3].json && !items[3].json.error) {\n  const html = items[3].json;\n  const htmlStr = typeof html === 'string' ? html : JSON.stringify(html);\n  \n  const tickerPattern = /<td>\\s*<a[^>]*>([A-Z\\.]{1,5})<\\/a>\\s*<\\/td>/g;\n  let match;\n  \n  while ((match = tickerPattern.exec(htmlStr)) !== null) {\n    const ticker = match[1];\n    if (ticker && ticker.length <= 5 && /^[A-Z\\.]+$/.test(ticker)) {\n      sp500Set.add(ticker);\n    }\n  }\n  \n  console.log(`Found ${sp500Set.size} S&P 500 tickers from Wikipedia`);\n  \n  // Mark S&P 500 members in our stock list\n  allAssets.forEach(asset => {\n    if (asset.asset_class === 'stock' && sp500Set.has(asset.ticker)) {\n      asset.sp500_member = true;\n    }\n  });\n}\n\n// === PROCESS STATIC ASSETS (items 4+) ===\nfor (let i = 4; i < items.length; i++) {\n  if (items[i] && items[i].json && !items[i].json.error) {\n    allAssets.push(items[i].json);\n  }\n}\n\nconsole.log(`Total assets before dedup: ${allAssets.length}`);\n\n// === DEDUPLICATE ===\nconst seen = new Set();\nconst uniqueAssets = allAssets.filter(asset => {\n  if (!asset.ticker) return false;\n  if (seen.has(asset.ticker)) return false;\n  seen.add(asset.ticker);\n  return true;\n});\n\nconsole.log(`Total unique assets: ${uniqueAssets.length}`);\nconsole.log(`S&P 500 members: ${uniqueAssets.filter(a => a.sp500_member).length}`);\n\nreturn uniqueAssets.map(asset => ({ json: asset }));\n"
       },
-      "id": "parse-combine",
+      "id": "61dfea46-fb96-4fa9-9e9f-763f9fdd5cbb",
       "name": "Parse & Combine All",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [640, 400]
+      "position": [
+        240,
+        384
+      ]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO ticker_universe (\n  ticker, name, asset_class, sub_type, locale, currency, \n  exchange, sector, market_cap, sp500_member, active, \n  created_at, updated_at\n)\nVALUES (\n  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW()\n)\nON CONFLICT (ticker) \nDO UPDATE SET\n  name = EXCLUDED.name,\n  asset_class = EXCLUDED.asset_class,\n  sub_type = EXCLUDED.sub_type,\n  locale = EXCLUDED.locale,\n  currency = EXCLUDED.currency,\n  exchange = EXCLUDED.exchange,\n  sector = EXCLUDED.sector,\n  market_cap = EXCLUDED.market_cap,\n  sp500_member = EXCLUDED.sp500_member,\n  active = EXCLUDED.active,\n  updated_at = NOW();",
+        "query": "INSERT INTO at_ticker_universe (\n  ticker, name, asset_class, sub_type, locale, currency, \n  exchange, sector, market_cap, sp500_member, active, \n  created_at, updated_at\n)\nVALUES (\n  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW()\n)\nON CONFLICT (ticker) \nDO UPDATE SET\n  name = EXCLUDED.name,\n  asset_class = EXCLUDED.asset_class,\n  sub_type = EXCLUDED.sub_type,\n  locale = EXCLUDED.locale,\n  currency = EXCLUDED.currency,\n  exchange = EXCLUDED.exchange,\n  sector = EXCLUDED.sector,\n  market_cap = EXCLUDED.market_cap,\n  sp500_member = EXCLUDED.sp500_member,\n  active = EXCLUDED.active,\n  updated_at = NOW();",
         "options": {
           "queryReplacement": "={{ $json.ticker }},={{ $json.name }},={{ $json.asset_class }},={{ $json.sub_type }},={{ $json.locale }},={{ $json.currency }},={{ $json.exchange }},={{ $json.sector }},={{ $json.market_cap }},={{ $json.sp500_member }},={{ $json.active }}"
         }
       },
-      "id": "postgres-insert",
+      "id": "23312bf9-a803-4ded-b8c7-d9414d04724a",
       "name": "Write to PostgreSQL",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.4,
-      "position": [840, 400],
+      "position": [
+        464,
+        384
+      ],
       "credentials": {
         "postgres": {
-          "id": "YOUR_POSTGRES_CREDENTIAL_ID",
-          "name": "PostgreSQL account"
+          "id": "41D5TByxOBUOElTN",
+          "name": "Postgres account"
         }
       }
     },
@@ -150,13 +223,17 @@
       "parameters": {
         "jsCode": "// Generate summary statistics\nconst items = $input.all();\n\nconst summary = {\n  timestamp: new Date().toISOString(),\n  total_inserted: items.length,\n  by_asset_class: {},\n  sp500_count: 0,\n  by_exchange: {}\n};\n\nitems.forEach(item => {\n  const asset = item.json;\n  \n  // Count by asset class\n  if (!summary.by_asset_class[asset.asset_class]) {\n    summary.by_asset_class[asset.asset_class] = 0;\n  }\n  summary.by_asset_class[asset.asset_class]++;\n  \n  // Count S&P 500\n  if (asset.sp500_member) {\n    summary.sp500_count++;\n  }\n  \n  // Count by exchange (stocks only)\n  if (asset.exchange && asset.asset_class === 'stock') {\n    if (!summary.by_exchange[asset.exchange]) {\n      summary.by_exchange[asset.exchange] = 0;\n    }\n    summary.by_exchange[asset.exchange]++;\n  }\n});\n\nreturn [{ json: summary }];"
       },
-      "id": "generate-summary",
+      "id": "fb523b33-391d-4944-95d0-fc8dd385f133",
       "name": "Generate Summary",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1040, 400]
+      "position": [
+        688,
+        384
+      ]
     }
   ],
+  "pinData": {},
   "connections": {
     "Manual Trigger": {
       "main": [
@@ -267,8 +344,16 @@
       ]
     }
   },
-  "pinData": {},
+  "active": false,
   "settings": {
-    "executionOrder": "v1"
-  }
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "versionId": "84610d2f-146b-4b8e-9256-3349e251af5a",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "0551f4b421e902112793c0d8ae6180dfae150e19f788470a55cf48264ec1438c"
+  },
+  "id": "nPCR24f0MZvCiQRIy2MP7",
+  "tags": []
 }
